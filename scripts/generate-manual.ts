@@ -32,17 +32,17 @@ import {
 } from './manual-content.ts';
 import {buildAllSampleScreenshots, type ScreenArtifact} from './manual-screens.ts';
 
-// System color (#0787F5) for subtitles, tables, borders, headers & UI accents
-const SYSTEM_HEX = '0787F5';
-const SYSTEM_RGB: [number, number, number] = [7, 135, 245];
+// System color (#2563EB) for subtitles, tables, borders, headers & UI accents
+const SYSTEM_HEX = '2563EB';
+const SYSTEM_RGB: [number, number, number] = [37, 99, 235];
 
 // Green (#159E37) ONLY for Main Titles, Module Names, Page Numbers & Footers
 const TITLE_GREEN_HEX = '159E37';
 const TITLE_GREEN_RGB: [number, number, number] = [21, 158, 55];
 
 const BLACK_HEX = '000000';
-const SOFT_BLUE_HEX = 'EBF5FF';
-const SOFT_BLUE_RGB: [number, number, number] = [235, 245, 255];
+const SOFT_BLUE_HEX = 'EFF6FF';
+const SOFT_BLUE_RGB: [number, number, number] = [239, 246, 255];
 
 const GUIDE_NAME = "Guansa Ma'ed SMS Guide";
 const POWERED_BY = 'Powered By Enyew M. IT Specialist || Full Stack Developer';
@@ -184,7 +184,7 @@ async function generateWordManual(
       spacing: {after: 300},
       children: [
         new TextRun({
-          text: 'Step-by-step operational handbook covering all 15 modules, role-based privileges (75 total privileges), dual-channel Email & SMS OTP authentication, Purchasing-to-Stock Receive Queue verification, Raw Materials Module (Available Raw Material, My Usage & Requisition Queue), privilege-gated Recipe Preparation into Products, Recipe-configured Sales & POS deduction, Finish Batch (ALC-*) variance across Dashboard & Reports, full system-wide Audit Logs, Healthy/Low/Out stock health rules, dual POS discount modes, Confirm Delete workflows, branch isolation, pagination, and Theme Studio.',
+          text: 'Step-by-step enterprise ERP operational handbook covering all 15 modules, 75 role-based privileges, dual-channel Email & SMS OTP authentication, Executive Operations Dashboard (10 KPI cards & 5 charts), PRO/RFQ Purchase Requests (RFQ00001+), Purchasing-to-Stock Receive Queue verification, Raw Materials Module (Catalog, Available Raw Material, My Usage & Requisition Queue), Recipe percentage markup & Manual Override History, Recipe-configured Sales & POS with Bar Sale Returns, Finish Batch (ALC-*) variance, Reports 6 Category Cards, Enterprise Audit Trail & Timeline, sortable tables (5, 10, 25, 50, 100, All), and 9-Tab Settings Studio.',
           size: 22,
           color: BLACK_HEX,
           font: 'Calibri',
@@ -208,14 +208,14 @@ async function generateWordManual(
       ['Document Property', 'Details'],
       [
         ['Manual Title', GUIDE_NAME],
-        ['System Name', "Guansa Ma'ed Stock MS (Stock Management System)"],
-        ['Guide Scope', 'All 15 Modules, Actions, Roles & Sample Screenshots'],
-        ['System Color', '#0787F5 (Subtitles, Tables, Borders, Headers & UI Accents)'],
+        ['System Name', "Guansa Ma'ed Stock MS (Enterprise Stock & Recipe ERP)"],
+        ['Guide Scope', 'All 15 Enterprise ERP Modules, Actions, Roles & Sample Screenshots'],
+        ['System Color', '#2563EB (Primary Blue — Subtitles, Tables, Borders, Headers & UI Accents)'],
         ['Title, Page # & Footer Color', '#159E37 (Main Titles, Module Names, Page Numbers & Footer)'],
         ['Supported Export Formats', 'PDF, Excel (.xlsx), CSV, and Print across Modules'],
         ['Authentication Mode', 'JWT Session + Dual-Channel OTP (Email + Ethiopian SMS)'],
         ['Engineered By', POWERED_BY],
-        ['Date', '2026-11-25'],
+        ['Date', '2026-12-03'],
       ],
       [35, 65]
     ),
@@ -428,7 +428,7 @@ async function generateWordManual(
       spacing: {after: 120},
       children: [
         new TextRun({
-          text: '• Left Sidebar Dropdowns (Categories, Inventory & Raw Materials): Collapsible Categories dropdown contains All Categories, Product Category, and Raw Material Category. Inventory expands to Stock Overview, Stock Receive Queue, Receive Stock, Stock Transfer, and Stock Out / Adjustment. Raw Materials expands to Available Raw Material (default on click), My Usage, and Requisition Queue.\n• End-to-End Flow: Purchasing Officer logs Purchase -> Inventory Officer confirms in Stock Receive Queue -> Salesperson/Manager requests in Raw Materials -> Approved into Available Raw Material -> Privileged roles prepare in Recipes module (branch-scoped Sales Manager or specific branch for Super Admin) into Products -> Sales & POS sells recipe-configured Products & received direct-sale items (showing Customer, Product Category, Product Name, Branch).\n• Role-Related vs. All Dashboards & Allocation Variance: Roles without all 5 Dashboard permissions see a Role-Related Dashboard filtered to their permitted modules and branches. Dashboard Pie Chart & Reports track Salesperson & Product Variance (LOSS / NORMAL / MORE).\n• Complete Audit Logging & Branch Isolation: Every system activity (auth/OTP, purchases, verifications, requisitions, recipes, sales, alerts, settings, roles, users) is recorded in Audit Logs. Non-Super Admin users default to Single Branch access unless assigned Selected or All Branches.\n• Page Size Selector & Confirm Delete: Every table/grid shows a right-aligned pagination bar above data (5, 10, 50, 100, All), and deletions prompt a Confirm Delete dialog.\n• Export Report Dropdown & Single Print: Top-right "Export Report" offers As PDF, As Excel, As CSV, and Print (table); Invoices/GRNs/Labels print a single document.',
+          text: '• Left Sidebar & Collapsible Modules (Enterprise ERP Shell): Fixed 240px left sidebar with sticky top nav and dark-mode toggle. Collapsible Categories dropdown (All Categories, Product Category, Raw Material Category), Inventory dropdown (Stock Overview, Purchase Requests PRO/RFQ, Stock Receive Queue, Receive Stock, Stock Transfer, Stock Out / Adjustment), and Raw Materials dropdown (Raw Materials Catalog, Available Raw Material, My Usage, Requisition Queue).\n• End-to-End Flow: Inventory/Store Officer creates multi-item PRO/RFQ (RFQ00001+) -> Purchasing Officer reviews & accepts items and logs Purchase -> Inventory Officer confirms in Stock Receive Queue -> Salesperson/Manager requests in Raw Materials -> Approved into Available Raw Material -> Privileged roles prepare in Recipes module (+% markup pricing or Manual Override logged to History) -> Sales & POS sells recipe-configured Products & direct-sale items (supporting Bar Sale Returns).\n• Executive Operations Center & Reports: Dashboard presents 10 clickable KPI cards & 5 interactive charts (role-scoped if partial permissions). Reports provides 6 clickable Category Cards (Inventory, Purchase, Sales, Recipe, Financial P&L, Audit) plus Allocation Variance & User Activity.\n• Complete Audit Logging & Branch Isolation: Every system activity is recorded with before/after context in Audit Logs. Non-Super Admin users default to Single Branch access unless assigned Selected or All Branches.\n• Sortable Enterprise Tables & Pagination: Sticky table headers, column sorting, search, Export Report (As PDF, As Excel, As CSV, Print), and unified pagination (5, 10, 25, 50, 100, All) displaying "Showing X–Y of Z records".',
           size: 20,
           color: BLACK_HEX,
           font: 'Calibri',
@@ -541,7 +541,7 @@ async function generateWordManual(
           }),
         ],
       }),
-      // Module Subtitle (System Color #0787F5)
+      // Module Subtitle (System Color #2563EB)
       new Paragraph({
         spacing: {after: 140},
         children: [
@@ -642,7 +642,7 @@ async function generateWordManual(
       );
     }
 
-    // Actions Table Subtitle (System Color #0787F5)
+    // Actions Table Subtitle (System Color #2563EB)
     children.push(
       new Paragraph({
         spacing: {before: 60, after: 100},
@@ -828,14 +828,14 @@ function generatePdfManual(
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(10);
   const introLines = doc.splitTextToSize(
-    'Step-by-step operational handbook covering all 15 modules, role-based privileges (75 total privileges), dual-channel Email & SMS OTP authentication, Purchasing-to-Stock Receive Queue verification, Raw Materials Module (Available Raw Material, My Usage & Requisition Queue), Recipe Preparation into Products, Recipe-configured Sales & POS deduction, Finished Raw Material Batch (ALC-*) lifecycle, Dashboard Pie Chart variance analytics, dual POS discount modes, Confirm Delete workflows, branch isolation, pagination, and Theme Studio.',
+    'Step-by-step enterprise ERP operational handbook covering all 15 modules, 75 role-based privileges, dual-channel Email & SMS OTP authentication, Executive Operations Center (10 KPIs & 5 charts), PRO/RFQ Purchase Requests (RFQ00001+), Purchasing-to-Stock Receive Queue verification, Raw Materials Module, Recipe % markup & Manual Override History, Recipe-configured Sales & POS with Bar Returns, Finish Batch (ALC-*) lifecycle, Reports 6 Category Cards, sortable tables (5, 10, 25, 50, 100, All), and 9-Tab Settings Studio.',
     contentW
   );
   const introY = coverY + 26;
   doc.text(introLines, margin, introY);
 
   const bannerY = introY + introLines.length * 4.5 + 4;
-  // Powered By Banner (System Border #0787F5, Green Title Credit #159E37)
+  // Powered By Banner (System Border #2563EB, Green Title Credit #159E37)
   doc.setFillColor(...SOFT_BLUE_RGB);
   doc.setDrawColor(...SYSTEM_RGB);
   doc.roundedRect(margin, bannerY, contentW, 11, 2, 2, 'FD');
@@ -850,14 +850,14 @@ function generatePdfManual(
     head: [['Document Property', 'Details']],
     body: [
       ['Manual Title', GUIDE_NAME],
-      ['System Name', "Guansa Ma'ed Stock MS (Stock Management System)"],
-      ['Guide Scope', 'All 15 Modules, Batch Lifecycle Walkthrough, Roles & Screenshots'],
-      ['System Color', '#0787F5 (Subtitles, Tables, Borders, Headers & UI Accents)'],
+      ['System Name', "Guansa Ma'ed Stock MS (Enterprise Stock & Recipe ERP)"],
+      ['Guide Scope', 'All 15 Enterprise ERP Modules, Batch Lifecycle Walkthrough, Roles & Screenshots'],
+      ['System Color', '#2563EB (Primary Blue — Subtitles, Tables, Borders, Headers & UI Accents)'],
       ['Title, Page # & Footer Color', '#159E37 (Main Titles, Module Names, Page Numbers & Footer)'],
       ['Supported Exports', 'PDF, Excel (.xlsx), CSV, and Print across Modules'],
       ['Authentication Mode', 'JWT Session + Dual-Channel OTP (Email + Ethiopian SMS)'],
       ['Engineered By', POWERED_BY],
-      ['Date', '2026-11-25'],
+      ['Date', '2026-12-03'],
     ],
     theme: 'grid',
     headStyles: {fillColor: SYSTEM_RGB, textColor: 255, fontStyle: 'bold'},
@@ -1033,12 +1033,12 @@ function generatePdfManual(
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(9.2);
   const globalTips = [
-    '• Left Sidebar Dropdowns: Categories expands to All Categories, Product Category, and Raw Material Category; Inventory expands to Stock Overview, Stock Receive Queue, Receive Stock, Stock Transfer, and Stock Out / Adjustment; Raw Materials expands to Available Raw Material (default), My Usage, and Requisition Queue.',
-    '• Controlled Flow: Purchasing Officer Purchase -> Inventory Officer Stock Receive Queue -> Raw Materials Request -> Privileged Recipe Preparation in Recipes (Sales Manager own branch; Super Admin any branch) -> Recipe-Gated & Direct-Sale Sales & POS (Customer, Product Category, Product Name, Branch).',
-    '• Role-Related vs. All Dashboards & Allocation Variance: Users without all 5 Dashboard privileges see a Role-Related Dashboard filtered by permitted modules & allowed branches. Dashboard Pie Chart & Reports track Salesperson & Product Variance (LOSS / NORMAL / MORE).',
-    '• Complete Audit Logs & Branch Isolation: Every system activity (auth/OTP, purchases, stock actions, requisitions, recipes, POS sales, alerts, roles, users, settings) logs to Audit Logs. Non-Super Admin users default to Single Branch access unless granted Selected/All.',
-    '• Page Size Selector & Confirm Delete: Every table/grid displays a right-aligned pagination bar above data (5, 10, 50, 100, All), and deleting items prompts a "Confirm Delete" dialog.',
-    '• Export Report vs. Single Document Print: Top-right "Export Report" exports PDF/Excel/CSV/Print table; "Print Receipt" / "Print GRN" / "Print Label" prints ONLY that single document.',
+    '• Left Sidebar Dropdowns: Categories expands to All Categories, Product Category, and Raw Material Category; Inventory expands to Stock Overview, Stock Receive Queue, Receive Stock, Stock Transfer, Stock Out / Adjustment, and Purchase Requests (PRO/RFQ); Raw Materials expands to Raw Materials Catalog, Available Raw Material, My Usage, and Requisition Queue.',
+    '• Controlled Flow: Inventory PRO/RFQ Purchase Request -> Purchase Officer acceptance & GRN Purchase -> Inventory Officer Stock Receive Queue -> Raw Materials Request -> Recipes Preparation (% markup & Override logging) -> Recipe-Gated & Direct-Sale Sales & POS (with Bar Sale Returns).',
+    '• Enterprise Dashboard & Allocation Variance: Features 10 KPI cards, 5 analytics charts (Sales vs Purchases, Inventory Movement, Monthly Revenue, Top 10 Products, Top 10 Raw Materials), and Allocation Variance Pie Chart.',
+    '• Complete Audit Logs & Timeline: Tracks every auth, inventory, RFQ, GRN, recipe, sale, return, user, role, and setting event across Table View and Audit Timeline.',
+    '• Sortable Tables & Page Size Selector: Every enterprise table supports sticky headers, column sorting, search, and pagination (5, 10, 25, 50, 100, All), and deletions prompt Confirm Delete.',
+    '• Export Report vs. Single Document Print: Top-right "Export Report" exports PDF/Excel/CSV/Print table; "Print Receipt" / "Print GRN" / "Print RFQ" / "Print Label" prints ONLY that single document.',
   ];
   for (const line of globalTips) {
     const wrapped = doc.splitTextToSize(line, contentW);
@@ -1159,7 +1159,7 @@ function generatePdfManual(
     doc.text(modTitleLines, margin, y);
     y += modTitleLines.length * 6.5;
 
-    // Module Subtitle (System Color #0787F5)
+    // Module Subtitle (System Color #2563EB)
     setSystemColor();
     doc.setFontSize(11);
     const modSubLines = doc.splitTextToSize(mod.subtitle, contentW);
@@ -1174,7 +1174,7 @@ function generatePdfManual(
     doc.text(ovLines, margin, y);
     y += ovLines.length * 4.7 + 2;
 
-    // Access Strip (System Color #0787F5)
+    // Access Strip (System Color #2563EB)
     doc.setFillColor(...SOFT_BLUE_RGB);
     doc.setDrawColor(...SYSTEM_RGB);
     doc.roundedRect(margin, y, contentW, 8, 1.5, 1.5, 'FD');
@@ -1220,7 +1220,7 @@ function generatePdfManual(
       y += 7;
     }
 
-    // Actions Table Subtitle (System Color #0787F5)
+    // Actions Table Subtitle (System Color #2563EB)
     if (y > pageH - 65) {
       doc.addPage();
       y = 22;
@@ -1305,7 +1305,7 @@ function generatePdfManual(
     },
   });
 
-  // Running header (#0787F5) & footer + page number (#159E37) across all pages
+  // Running header (#2563EB) & footer + page number (#159E37) across all pages
   const totalPages = doc.getNumberOfPages();
   for (let p = 1; p <= totalPages; p++) {
     doc.setPage(p);

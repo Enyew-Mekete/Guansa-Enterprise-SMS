@@ -10,8 +10,10 @@ import type {
   ProductBatch,
   Purchase,
   PurchaseItem,
+  PurchaseRequest,
   Recipe,
   RecipeIngredient,
+  RecipeProductionRecord,
   Role,
   Sale,
   SaleItem,
@@ -35,12 +37,54 @@ function toNullableIso(val: unknown): string | null {
   return String(val);
 }
 
+export async function isDatabaseInitialized(pool: Pool): Promise<boolean> {
+  try {
+    const res = await pool.query<{exists: boolean}>(
+      `SELECT EXISTS(SELECT 1 FROM gm_app_meta WHERE key = 'initialized') AS exists;`
+    );
+    return Boolean(res.rows[0]?.exists);
+  } catch {
+    return false;
+  }
+}
+
+export async function markDatabaseInitialized(
+  poolOrClient: Pool | PoolClient,
+  source: string
+): Promise<void> {
+  await poolOrClient.query(
+    `
+    INSERT INTO gm_app_meta (key, value, updated_at)
+    VALUES ('initialized', $1::jsonb, NOW())
+    ON CONFLICT (key) DO UPDATE SET
+      value = EXCLUDED.value,
+      updated_at = NOW();
+    `,
+    [JSON.stringify({source, initializedAt: new Date().toISOString()})]
+  );
+}
+
 export async function hasRelationalData(pool: Pool): Promise<boolean> {
   const res = await pool.query<{has_data: boolean}>(`
     SELECT (
-      EXISTS(SELECT 1 FROM gm_roles LIMIT 1)
+      EXISTS(SELECT 1 FROM gm_branches LIMIT 1)
+      OR EXISTS(SELECT 1 FROM gm_roles LIMIT 1)
       OR EXISTS(SELECT 1 FROM gm_users LIMIT 1)
+      OR EXISTS(SELECT 1 FROM gm_categories LIMIT 1)
       OR EXISTS(SELECT 1 FROM gm_products LIMIT 1)
+      OR EXISTS(SELECT 1 FROM gm_product_batches LIMIT 1)
+      OR EXISTS(SELECT 1 FROM gm_stock_movements LIMIT 1)
+      OR EXISTS(SELECT 1 FROM gm_recipes LIMIT 1)
+      OR EXISTS(SELECT 1 FROM gm_purchases LIMIT 1)
+      OR EXISTS(SELECT 1 FROM gm_sales LIMIT 1)
+      OR EXISTS(SELECT 1 FROM gm_stock_transfers LIMIT 1)
+      OR EXISTS(SELECT 1 FROM gm_stock_requisitions LIMIT 1)
+      OR EXISTS(SELECT 1 FROM gm_sales_allocations LIMIT 1)
+      OR EXISTS(SELECT 1 FROM gm_purchase_requests LIMIT 1)
+      OR EXISTS(SELECT 1 FROM gm_recipe_productions LIMIT 1)
+      OR EXISTS(SELECT 1 FROM gm_audit_logs LIMIT 1)
+      OR EXISTS(SELECT 1 FROM gm_alerts LIMIT 1)
+      OR EXISTS(SELECT 1 FROM gm_system_config LIMIT 1)
     ) AS has_data;
   `);
   return Boolean(res.rows[0]?.has_data);
@@ -85,6 +129,8 @@ export async function loadDatabaseFromPostgres(pool: Pool): Promise<AppDatabase>
     transfersRes,
     requisitionsRes,
     allocationsRes,
+    purchaseRequestsRes,
+    recipeProductionsRes,
     auditLogsRes,
     alertsRes,
     configRes,
@@ -106,6 +152,8 @@ export async function loadDatabaseFromPostgres(pool: Pool): Promise<AppDatabase>
     pool.query('SELECT * FROM gm_stock_transfers ORDER BY created_at DESC'),
     pool.query('SELECT * FROM gm_stock_requisitions ORDER BY created_at DESC'),
     pool.query('SELECT * FROM gm_sales_allocations ORDER BY created_at DESC'),
+    pool.query('SELECT * FROM gm_purchase_requests ORDER BY created_at DESC'),
+    pool.query('SELECT * FROM gm_recipe_productions ORDER BY created_at DESC LIMIT 1000'),
     pool.query('SELECT * FROM gm_audit_logs ORDER BY created_at DESC LIMIT 2000'),
     pool.query('SELECT * FROM gm_alerts ORDER BY created_at DESC LIMIT 300'),
     pool.query(`SELECT * FROM gm_system_config WHERE id = 'primary' LIMIT 1`),
@@ -302,6 +350,9 @@ export async function loadDatabaseFromPostgres(pool: Pool): Promise<AppDatabase>
     rejectedBy: r.rejected_by ?? undefined,
     rejectedAt: toNullableIso(r.rejected_at) ?? undefined,
     rejectionReason: r.rejection_reason ?? undefined,
+    purchaseRequestId: r.purchase_request_id ?? undefined,
+    purchaseRequestCode: r.purchase_request_code ?? undefined,
+    purchaseRequestOrderedBy: r.purchase_request_ordered_by ?? undefined,
     notes: r.notes || '',
     attachmentName: r.attachment_name ?? undefined,
     attachmentDataUrl: r.attachment_data_url ?? undefined,
@@ -316,6 +367,7 @@ export async function loadDatabaseFromPostgres(pool: Pool): Promise<AppDatabase>
     list.push({
       productId: row.product_id,
       quantity: Number(row.quantity ?? 0),
+      returnedQty: Number(row.returned_qty ?? 0),
       unitPrice: Number(row.unit_price ?? 0),
       unitCost: Number(row.unit_cost ?? 0),
       recipeUsed: Boolean(row.recipe_used),
@@ -350,6 +402,8 @@ export async function loadDatabaseFromPostgres(pool: Pool): Promise<AppDatabase>
       tax: Number(r.tax ?? 0),
       totalAmount: Number(r.total_amount ?? 0),
       totalCogs: Number(r.total_cogs ?? 0),
+      returnedAmount: Number(r.returned_amount ?? 0),
+      returns: Array.isArray(r.returns_history) ? r.returns_history : [],
       manualOverride: Boolean(r.manual_override),
       salesPersonId: r.sales_person_id ?? undefined,
       createdBy: r.created_by,
@@ -431,6 +485,65 @@ export async function loadDatabaseFromPostgres(pool: Pool): Promise<AppDatabase>
     notes: r.notes ?? undefined,
   }));
 
+  const purchaseRequests: PurchaseRequest[] = purchaseRequestsRes.rows.map((r) => ({
+    id: r.id,
+    requestCode: r.request_code,
+    productId: r.product_id ?? undefined,
+    materialName: r.material_name,
+    sku: r.sku || '',
+    categoryId: r.category_id || '',
+    branchId: r.branch_id,
+    requestedQty: Number(r.requested_qty ?? 0),
+    acceptedTotalQty:
+      r.accepted_total_qty !== null && r.accepted_total_qty !== undefined
+        ? Number(r.accepted_total_qty)
+        : undefined,
+    unit: r.unit || 'kg',
+    estimatedUnitPrice:
+      r.estimated_unit_price !== null && r.estimated_unit_price !== undefined
+        ? Number(r.estimated_unit_price)
+        : undefined,
+    items: Array.isArray(r.items) ? r.items : [],
+    deliveryEndDate: r.delivery_end_date ?? undefined,
+    acceptedDeliveryDate: r.accepted_delivery_date ?? undefined,
+    notes: r.notes || '',
+    reviewNotes: r.review_notes ?? undefined,
+    attachmentName: r.attachment_name ?? undefined,
+    attachmentDataUrl: r.attachment_data_url ?? undefined,
+    status: r.status as PurchaseRequest['status'],
+    requestedById: r.requested_by_id,
+    requestedByName: r.requested_by_name,
+    createdAt: toIso(r.created_at),
+    reviewedById: r.reviewed_by_id ?? undefined,
+    reviewedByName: r.reviewed_by_name ?? undefined,
+    reviewedAt: toNullableIso(r.reviewed_at) ?? undefined,
+    linkedPurchaseId: r.linked_purchase_id ?? undefined,
+    linkedGrnNumber: r.linked_grn_number ?? undefined,
+    purchasedById: r.purchased_by_id ?? undefined,
+    purchasedByName: r.purchased_by_name ?? undefined,
+    purchasedAt: toNullableIso(r.purchased_at) ?? undefined,
+    deletedAt: toNullableIso(r.deleted_at),
+  }));
+
+  const recipeProductions: RecipeProductionRecord[] = recipeProductionsRes.rows.map((r) => ({
+    id: r.id,
+    productionCode: r.production_code,
+    recipeId: r.recipe_id,
+    recipeName: r.recipe_name,
+    finishedProductId: r.finished_product_id,
+    finishedProductName: r.finished_product_name,
+    branchId: r.branch_id,
+    batchesProduced: Number(r.batches_produced ?? 0),
+    unitsProduced: Number(r.units_produced ?? 0),
+    outputUnit: r.output_unit || 'Cup',
+    manualOverride: Boolean(r.manual_override),
+    emptyRawMaterials: Array.isArray(r.empty_raw_materials) ? r.empty_raw_materials : [],
+    warningMessage: r.warning_message ?? undefined,
+    actorId: r.actor_id,
+    actorName: r.actor_name,
+    createdAt: toIso(r.created_at),
+  }));
+
   const auditLogs: AuditLog[] = auditLogsRes.rows.map((r) => ({
     id: r.id,
     eventId: r.event_id,
@@ -455,22 +568,121 @@ export async function loadDatabaseFromPostgres(pool: Pool): Promise<AppDatabase>
     title: r.title,
     message: r.message,
     productId: r.product_id ?? undefined,
+    branchId: r.branch_id ?? undefined,
+    batchId: r.batch_id ?? undefined,
+    lastNotifiedAt: toNullableIso(r.last_notified_at) ?? undefined,
     isRead: Boolean(r.is_read),
     createdAt: toIso(r.created_at),
   }));
 
+  const defaultConfig: SystemConfig = {
+    company: {
+      name: "Guansa Ma'ed",
+      tagline: 'Enterprise Stock & Recipe Management',
+      tin: '',
+      phone: '',
+      email: '',
+      address: '',
+      currency: 'ETB',
+    },
+    smtp: {
+      host: 'smtp.gmail.com',
+      port: 465,
+      user: '',
+      pass: '',
+      from: '',
+      enabled: false,
+    },
+    sms: {
+      enabled: false,
+      providerName: 'Ethiopian SMS Gateway',
+      apiUrl: '',
+      apiKey: '',
+      senderId: 'GUANSAMAED',
+    },
+    security: {
+      globalOtpEnabled: false,
+      otpExpirationMinutes: 5,
+      sessionTimeoutMinutes: 60,
+      jwtExpirationHours: 12,
+      maxLoginAttempts: 5,
+      lockoutMinutes: 15,
+      twoFactorEnforced: false,
+      auditRetentionDays: 365,
+      passwordPolicy: {
+        minLength: 8,
+        requireUppercase: true,
+        requireNumber: true,
+        requireSpecial: true,
+        expiryDays: 90,
+      },
+    },
+    theme: {
+      mode: 'light',
+      primaryColor: '#2563EB',
+      backgroundColor: '#F8FAFC',
+      textColor: '#0F172A',
+      buttonColor: '#2563EB',
+    },
+    notifications: {
+      dashboardAlerts: true,
+      emailAlerts: true,
+      smsAlerts: true,
+      nearExpiryDays: 14,
+      autoReorderTrigger: true,
+      lowStockAlerts: true,
+      outOfStockAlerts: true,
+      nearExpiryAlerts: true,
+      lossVarianceAlerts: true,
+      failedLoginAlerts: true,
+      passwordExpiryAlerts: true,
+      defaultReorderLevel: 10,
+      highStockExpiryAlerts: true,
+      highStockExpiryThreshold: 100,
+      highStockExpiryIntervalDays: 2,
+    },
+    backup: {
+      autoBackupEnabled: false,
+      frequency: 'DAILY',
+      lastBackupAt: '',
+    },
+    sales: {
+      defaultVatRate: 15,
+      allowPosDiscount: true,
+      maxDiscountPercent: 50,
+      allowReturns: true,
+      requireReturnReason: true,
+      autoPrintReceipt: false,
+    },
+    purchases: {
+      requireApprovalForGrn: true,
+      defaultLeadTimeDays: 3,
+      autoSyncRecipeCostOnGrn: true,
+      allowPartialPrApproval: true,
+    },
+    recipes: {
+      defaultMarkupPercent: 30,
+      autoSuggestSellingPrice: true,
+      allowManualOverrideAlert: true,
+      defaultYieldUnit: 'Portion',
+    },
+  };
+
   const cfgRow = configRes.rows[0];
   const config: SystemConfig = cfgRow
     ? {
-        company: cfgRow.company,
-        smtp: cfgRow.smtp,
-        sms: cfgRow.sms,
-        security: cfgRow.security,
-        theme: cfgRow.theme,
-        notifications: cfgRow.notifications,
-        backup: cfgRow.backup,
+        company: cfgRow.company || defaultConfig.company,
+        smtp: cfgRow.smtp || defaultConfig.smtp,
+        sms: cfgRow.sms || defaultConfig.sms,
+        security: cfgRow.security || defaultConfig.security,
+        theme: cfgRow.theme || defaultConfig.theme,
+        notifications: cfgRow.notifications || defaultConfig.notifications,
+        backup: cfgRow.backup || defaultConfig.backup,
+        ...(cfgRow.sales ? {sales: cfgRow.sales} : {}),
+        ...(cfgRow.purchases ? {purchases: cfgRow.purchases} : {}),
+        ...(cfgRow.recipes ? {recipes: cfgRow.recipes} : {}),
       }
-    : (undefined as unknown as SystemConfig);
+    : defaultConfig;
 
   return {
     branches,
@@ -487,10 +699,82 @@ export async function loadDatabaseFromPostgres(pool: Pool): Promise<AppDatabase>
     transfers,
     requisitions,
     allocations,
+    purchaseRequests,
+    recipeProductions,
     auditLogs,
     alerts,
     config,
   };
+}
+
+export interface SyncDatabaseOptions {
+  baseline?: AppDatabase;
+  fullReplace?: boolean;
+  auditPruneCutoff?: string;
+}
+
+function deepEqual(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (a === null || b === null || typeof a !== typeof b) return false;
+  if (typeof a !== 'object') return false;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) {
+      if (!deepEqual(a[i], b[i])) return false;
+    }
+    return true;
+  }
+  const recA = a as Record<string, unknown>;
+  const recB = b as Record<string, unknown>;
+  const keysA = Object.keys(recA).filter((k) => recA[k] !== undefined);
+  const keysB = Object.keys(recB).filter((k) => recB[k] !== undefined);
+  if (keysA.length !== keysB.length) return false;
+  for (const k of keysA) {
+    if (!Object.prototype.hasOwnProperty.call(recB, k) || !deepEqual(recA[k], recB[k])) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function computeTableDiff<T extends {id: string}>(
+  baselineRows: T[] | undefined,
+  currentRows: T[] | undefined,
+  fullReplace = false
+): {upserts: T[]; deleteIds: string[]} {
+  const current = currentRows || [];
+  if (!baselineRows || fullReplace) {
+    return {upserts: current, deleteIds: []};
+  }
+  const baseById = new Map<string, T>();
+  for (const row of baselineRows) {
+    baseById.set(row.id, row);
+  }
+  const curById = new Map<string, T>();
+  const upserts: T[] = [];
+  for (const row of current) {
+    curById.set(row.id, row);
+    const prev = baseById.get(row.id);
+    if (!prev || !deepEqual(prev, row)) {
+      upserts.push(row);
+    }
+  }
+  const deleteIds: string[] = [];
+  for (const id of baseById.keys()) {
+    if (!curById.has(id)) {
+      deleteIds.push(id);
+    }
+  }
+  return {upserts, deleteIds};
+}
+
+async function deleteIdsFromTable(
+  client: PoolClient,
+  table: string,
+  ids: string[]
+): Promise<void> {
+  if (ids.length === 0) return;
+  await client.query(`DELETE FROM ${table} WHERE id = ANY($1::text[])`, [ids]);
 }
 
 async function pruneMissingIds(
@@ -505,13 +789,63 @@ async function pruneMissingIds(
   }
 }
 
-export async function syncDatabaseToPostgres(pool: Pool, db: AppDatabase): Promise<void> {
+export async function syncDatabaseToPostgres(
+  pool: Pool,
+  db: AppDatabase,
+  options?: SyncDatabaseOptions
+): Promise<void> {
+  const baseline = options?.baseline;
+  const fullReplace = Boolean(options?.fullReplace);
+
+  const branchesDiff = computeTableDiff(baseline?.branches, db.branches, fullReplace);
+  const rolesDiff = computeTableDiff(baseline?.roles, db.roles, fullReplace);
+  const usersDiff = computeTableDiff(baseline?.users, db.users, fullReplace);
+  const sessionsDiff = computeTableDiff(
+    baseline?.deviceSessions,
+    db.deviceSessions?.slice(0, 200),
+    fullReplace
+  );
+  const categoriesDiff = computeTableDiff(baseline?.categories, db.categories, fullReplace);
+  const productsDiff = computeTableDiff(baseline?.products, db.products, fullReplace);
+  const batchesDiff = computeTableDiff(baseline?.batches, db.batches, fullReplace);
+  const movementsDiff = computeTableDiff(
+    baseline?.movements,
+    db.movements?.slice(0, 1000),
+    fullReplace
+  );
+  const recipesDiff = computeTableDiff(baseline?.recipes, db.recipes, fullReplace);
+  const purchasesDiff = computeTableDiff(baseline?.purchases, db.purchases, fullReplace);
+  const salesDiff = computeTableDiff(baseline?.sales, db.sales, fullReplace);
+  const transfersDiff = computeTableDiff(baseline?.transfers, db.transfers, fullReplace);
+  const requisitionsDiff = computeTableDiff(baseline?.requisitions, db.requisitions, fullReplace);
+  const allocationsDiff = computeTableDiff(baseline?.allocations, db.allocations, fullReplace);
+  const purchaseRequestsDiff = computeTableDiff(
+    baseline?.purchaseRequests,
+    db.purchaseRequests,
+    fullReplace
+  );
+  const recipeProductionsDiff = computeTableDiff(
+    baseline?.recipeProductions,
+    db.recipeProductions?.slice(0, 1000),
+    fullReplace
+  );
+  const auditLogsDiff = computeTableDiff(
+    baseline?.auditLogs,
+    db.auditLogs?.slice(0, 2000),
+    fullReplace
+  );
+  const alertsDiff = computeTableDiff(baseline?.alerts, db.alerts?.slice(0, 300), fullReplace);
+  const configChanged =
+    Boolean(db.config) && (!baseline?.config || fullReplace || !deepEqual(baseline.config, db.config));
+
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
+    // Serialize PostgreSQL sync transactions safely across serverless/process instances
+    await client.query('SELECT pg_advisory_xact_lock(749283104)');
 
     // 1. Branches
-    for (const b of db.branches) {
+    for (const b of branchesDiff.upserts) {
       await client.query(
         `
         INSERT INTO gm_branches (id, name, code, location, phone, is_main, status, created_at, deleted_at)
@@ -530,7 +864,7 @@ export async function syncDatabaseToPostgres(pool: Pool, db: AppDatabase): Promi
     }
 
     // 2. Roles
-    for (const r of db.roles) {
+    for (const r of rolesDiff.upserts) {
       await client.query(
         `
         INSERT INTO gm_roles (id, name, description, is_system, otp_expiration_minutes, permissions, created_at, updated_at, deleted_at)
@@ -559,7 +893,7 @@ export async function syncDatabaseToPostgres(pool: Pool, db: AppDatabase): Promi
     }
 
     // 3. Users
-    for (const u of db.users) {
+    for (const u of usersDiff.upserts) {
       await client.query(
         `
         INSERT INTO gm_users (
@@ -615,9 +949,8 @@ export async function syncDatabaseToPostgres(pool: Pool, db: AppDatabase): Promi
       );
     }
 
-    // 4. Device sessions (keep recent 200)
-    const recentSessions = db.deviceSessions.slice(0, 200);
-    for (const s of recentSessions) {
+    // 4. Device sessions
+    for (const s of sessionsDiff.upserts) {
       await client.query(
         `
         INSERT INTO gm_device_sessions (id, user_id, username, ip_address, device, browser, location, status, login_at)
@@ -629,14 +962,9 @@ export async function syncDatabaseToPostgres(pool: Pool, db: AppDatabase): Promi
         [s.id, s.userId, s.username, s.ipAddress, s.device, s.browser, s.location, s.status, s.loginAt]
       );
     }
-    await pruneMissingIds(
-      client,
-      'gm_device_sessions',
-      recentSessions.map((s) => s.id)
-    );
 
     // 5. Categories
-    for (const c of db.categories) {
+    for (const c of categoriesDiff.upserts) {
       await client.query(
         `
         INSERT INTO gm_categories (id, name, description, category_type, parent_id, status, created_at, deleted_at)
@@ -663,7 +991,7 @@ export async function syncDatabaseToPostgres(pool: Pool, db: AppDatabase): Promi
     }
 
     // 6. Products
-    for (const p of db.products) {
+    for (const p of productsDiff.upserts) {
       await client.query(
         `
         INSERT INTO gm_products (
@@ -718,12 +1046,15 @@ export async function syncDatabaseToPostgres(pool: Pool, db: AppDatabase): Promi
     }
 
     // 7. Batches
-    for (const b of db.batches) {
+    for (const b of batchesDiff.upserts) {
       await client.query(
         `
         INSERT INTO gm_product_batches (id, product_id, branch_id, batch_number, quantity, unit_cost, received_at, expiry_date, deleted_at)
         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
         ON CONFLICT (id) DO UPDATE SET
+          product_id = EXCLUDED.product_id,
+          branch_id = EXCLUDED.branch_id,
+          batch_number = EXCLUDED.batch_number,
           quantity = EXCLUDED.quantity,
           unit_cost = EXCLUDED.unit_cost,
           expiry_date = EXCLUDED.expiry_date,
@@ -733,9 +1064,8 @@ export async function syncDatabaseToPostgres(pool: Pool, db: AppDatabase): Promi
       );
     }
 
-    // 8. Stock movements (keep latest 1000)
-    const recentMovements = db.movements.slice(0, 1000);
-    for (const m of recentMovements) {
+    // 8. Stock movements
+    for (const m of movementsDiff.upserts) {
       await client.query(
         `
         INSERT INTO gm_stock_movements (id, product_id, branch_id, type, reason, quantity, balance_after, reference, batch_number, actor_id, actor_name, created_at)
@@ -760,7 +1090,7 @@ export async function syncDatabaseToPostgres(pool: Pool, db: AppDatabase): Promi
     }
 
     // 9. Recipes & ingredients
-    for (const rec of db.recipes) {
+    for (const rec of recipesDiff.upserts) {
       await client.query(
         `
         INSERT INTO gm_recipes (
@@ -814,16 +1144,17 @@ export async function syncDatabaseToPostgres(pool: Pool, db: AppDatabase): Promi
     }
 
     // 10. Purchases & purchase items
-    for (const pur of db.purchases) {
+    for (const pur of purchasesDiff.upserts) {
       await client.query(
         `
         INSERT INTO gm_purchases (
           id, grn_number, supplier_name, branch_id, total_amount, status, purchase_date,
           verified_by_id, verified_by, verified_at, confirmed_by_id, confirmed_by, confirmed_at,
           rejected_by_id, rejected_by, rejected_at, rejection_reason,
+          purchase_request_id, purchase_request_code, purchase_request_ordered_by,
           notes, attachment_name, attachment_data_url, created_by, created_at, deleted_at
         )
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26)
         ON CONFLICT (id) DO UPDATE SET
           supplier_name = EXCLUDED.supplier_name,
           branch_id = EXCLUDED.branch_id,
@@ -840,6 +1171,9 @@ export async function syncDatabaseToPostgres(pool: Pool, db: AppDatabase): Promi
           rejected_by = EXCLUDED.rejected_by,
           rejected_at = EXCLUDED.rejected_at,
           rejection_reason = EXCLUDED.rejection_reason,
+          purchase_request_id = EXCLUDED.purchase_request_id,
+          purchase_request_code = EXCLUDED.purchase_request_code,
+          purchase_request_ordered_by = EXCLUDED.purchase_request_ordered_by,
           notes = EXCLUDED.notes,
           attachment_name = EXCLUDED.attachment_name,
           attachment_data_url = EXCLUDED.attachment_data_url,
@@ -863,6 +1197,9 @@ export async function syncDatabaseToPostgres(pool: Pool, db: AppDatabase): Promi
           pur.rejectedBy ?? null,
           pur.rejectedAt ?? null,
           pur.rejectionReason ?? null,
+          pur.purchaseRequestId ?? null,
+          pur.purchaseRequestCode ?? null,
+          pur.purchaseRequestOrderedBy ?? null,
           pur.notes || '',
           pur.attachmentName ?? null,
           pur.attachmentDataUrl ?? null,
@@ -907,7 +1244,7 @@ export async function syncDatabaseToPostgres(pool: Pool, db: AppDatabase): Promi
     }
 
     // 11. Sales & sale items
-    for (const s of db.sales) {
+    for (const s of salesDiff.upserts) {
       const resolvedDiscountAmount = s.discountAmount ?? s.discount ?? 0;
       const resolvedDiscountType = s.discountType || 'FIXED';
       const resolvedDiscountValue = s.discountValue ?? resolvedDiscountAmount;
@@ -916,10 +1253,10 @@ export async function syncDatabaseToPostgres(pool: Pool, db: AppDatabase): Promi
         INSERT INTO gm_sales (
           id, invoice_number, customer_name, branch_id, payment_method, subtotal,
           discount_type, discount_value, discount_amount, discount,
-          tax, total_amount, total_cogs, manual_override, sales_person_id,
-          created_by, created_at, deleted_at
+          tax, total_amount, total_cogs, returned_amount, returns_history,
+          manual_override, sales_person_id, created_by, created_at, deleted_at
         )
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15::jsonb,$16,$17,$18,$19,$20)
         ON CONFLICT (id) DO UPDATE SET
           customer_name = EXCLUDED.customer_name,
           branch_id = EXCLUDED.branch_id,
@@ -932,6 +1269,8 @@ export async function syncDatabaseToPostgres(pool: Pool, db: AppDatabase): Promi
           tax = EXCLUDED.tax,
           total_amount = EXCLUDED.total_amount,
           total_cogs = EXCLUDED.total_cogs,
+          returned_amount = EXCLUDED.returned_amount,
+          returns_history = EXCLUDED.returns_history,
           manual_override = EXCLUDED.manual_override,
           sales_person_id = EXCLUDED.sales_person_id,
           deleted_at = EXCLUDED.deleted_at;
@@ -950,6 +1289,8 @@ export async function syncDatabaseToPostgres(pool: Pool, db: AppDatabase): Promi
           s.tax,
           s.totalAmount,
           s.totalCogs,
+          s.returnedAmount ?? 0,
+          JSON.stringify(s.returns || []),
           s.manualOverride,
           s.salesPersonId ?? null,
           s.createdBy,
@@ -962,8 +1303,8 @@ export async function syncDatabaseToPostgres(pool: Pool, db: AppDatabase): Promi
         const item = s.items[idx];
         await client.query(
           `
-          INSERT INTO gm_sale_items (id, sale_id, line_index, product_id, quantity, unit_price, unit_cost, recipe_used, recipe_deductions)
-          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb);
+          INSERT INTO gm_sale_items (id, sale_id, line_index, product_id, quantity, returned_qty, unit_price, unit_cost, recipe_used, recipe_deductions)
+          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb);
           `,
           [
             `${s.id}-item-${idx}`,
@@ -971,6 +1312,7 @@ export async function syncDatabaseToPostgres(pool: Pool, db: AppDatabase): Promi
             idx,
             item.productId,
             item.quantity,
+            item.returnedQty ?? 0,
             item.unitPrice,
             item.unitCost,
             Boolean(item.recipeUsed),
@@ -981,7 +1323,7 @@ export async function syncDatabaseToPostgres(pool: Pool, db: AppDatabase): Promi
     }
 
     // 12. Transfers
-    for (const t of db.transfers) {
+    for (const t of transfersDiff.upserts) {
       await client.query(
         `
         INSERT INTO gm_stock_transfers (id, transfer_code, from_branch_id, to_branch_id, product_id, quantity, notes, status, created_by, created_at, deleted_at)
@@ -995,7 +1337,7 @@ export async function syncDatabaseToPostgres(pool: Pool, db: AppDatabase): Promi
     }
 
     // 13. Stock Requisitions
-    for (const req of db.requisitions || []) {
+    for (const req of requisitionsDiff.upserts) {
       await client.query(
         `
         INSERT INTO gm_stock_requisitions (
@@ -1059,7 +1401,7 @@ export async function syncDatabaseToPostgres(pool: Pool, db: AppDatabase): Promi
     }
 
     // 14. Sales Allocations
-    for (const a of db.allocations || []) {
+    for (const a of allocationsDiff.upserts) {
       await client.query(
         `
         INSERT INTO gm_sales_allocations (
@@ -1125,9 +1467,119 @@ export async function syncDatabaseToPostgres(pool: Pool, db: AppDatabase): Promi
       );
     }
 
-    // 15. Audit Logs (sync & prune deleted/retained entries)
-    const auditSlice = db.auditLogs.slice(0, 2000);
-    for (const log of auditSlice) {
+    // 14b. Purchase Requests
+    for (const pr of purchaseRequestsDiff.upserts) {
+      await client.query(
+        `
+        INSERT INTO gm_purchase_requests (
+          id, request_code, product_id, material_name, sku, category_id, branch_id,
+          requested_qty, accepted_total_qty, unit, estimated_unit_price, items,
+          delivery_end_date, accepted_delivery_date,
+          notes, review_notes, attachment_name, attachment_data_url,
+          status, requested_by_id, requested_by_name, created_at,
+          reviewed_by_id, reviewed_by_name, reviewed_at, linked_purchase_id, linked_grn_number,
+          purchased_by_id, purchased_by_name, purchased_at, deleted_at
+        )
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31)
+        ON CONFLICT (id) DO UPDATE SET
+          product_id = EXCLUDED.product_id,
+          material_name = EXCLUDED.material_name,
+          sku = EXCLUDED.sku,
+          category_id = EXCLUDED.category_id,
+          branch_id = EXCLUDED.branch_id,
+          requested_qty = EXCLUDED.requested_qty,
+          accepted_total_qty = EXCLUDED.accepted_total_qty,
+          unit = EXCLUDED.unit,
+          estimated_unit_price = EXCLUDED.estimated_unit_price,
+          items = EXCLUDED.items,
+          delivery_end_date = EXCLUDED.delivery_end_date,
+          accepted_delivery_date = EXCLUDED.accepted_delivery_date,
+          notes = EXCLUDED.notes,
+          review_notes = EXCLUDED.review_notes,
+          attachment_name = EXCLUDED.attachment_name,
+          attachment_data_url = EXCLUDED.attachment_data_url,
+          status = EXCLUDED.status,
+          reviewed_by_id = EXCLUDED.reviewed_by_id,
+          reviewed_by_name = EXCLUDED.reviewed_by_name,
+          reviewed_at = EXCLUDED.reviewed_at,
+          linked_purchase_id = EXCLUDED.linked_purchase_id,
+          linked_grn_number = EXCLUDED.linked_grn_number,
+          purchased_by_id = EXCLUDED.purchased_by_id,
+          purchased_by_name = EXCLUDED.purchased_by_name,
+          purchased_at = EXCLUDED.purchased_at,
+          deleted_at = EXCLUDED.deleted_at;
+        `,
+        [
+          pr.id,
+          pr.requestCode,
+          pr.productId ?? null,
+          pr.materialName,
+          pr.sku || '',
+          pr.categoryId || '',
+          pr.branchId,
+          pr.requestedQty,
+          pr.acceptedTotalQty ?? null,
+          pr.unit,
+          pr.estimatedUnitPrice ?? null,
+          JSON.stringify(pr.items || []),
+          pr.deliveryEndDate ?? null,
+          pr.acceptedDeliveryDate ?? null,
+          pr.notes || '',
+          pr.reviewNotes ?? null,
+          pr.attachmentName ?? null,
+          pr.attachmentDataUrl ?? null,
+          pr.status,
+          pr.requestedById,
+          pr.requestedByName,
+          pr.createdAt,
+          pr.reviewedById ?? null,
+          pr.reviewedByName ?? null,
+          pr.reviewedAt ?? null,
+          pr.linkedPurchaseId ?? null,
+          pr.linkedGrnNumber ?? null,
+          pr.purchasedById ?? null,
+          pr.purchasedByName ?? null,
+          pr.purchasedAt ?? null,
+          pr.deletedAt,
+        ]
+      );
+    }
+
+    // 14c. Recipe Productions
+    for (const rp of recipeProductionsDiff.upserts) {
+      await client.query(
+        `
+        INSERT INTO gm_recipe_productions (
+          id, production_code, recipe_id, recipe_name, finished_product_id, finished_product_name,
+          branch_id, batches_produced, units_produced, output_unit, manual_override,
+          empty_raw_materials, warning_message, actor_id, actor_name, created_at
+        )
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13,$14,$15,$16)
+        ON CONFLICT (id) DO NOTHING;
+        `,
+        [
+          rp.id,
+          rp.productionCode,
+          rp.recipeId,
+          rp.recipeName,
+          rp.finishedProductId,
+          rp.finishedProductName,
+          rp.branchId,
+          rp.batchesProduced,
+          rp.unitsProduced,
+          rp.outputUnit,
+          rp.manualOverride,
+          JSON.stringify(rp.emptyRawMaterials || []),
+          rp.warningMessage ?? null,
+          rp.actorId,
+          rp.actorName,
+          rp.createdAt,
+        ]
+      );
+    }
+
+    // 15. Audit Logs
+    for (const log of auditLogsDiff.upserts) {
       await client.query(
         `
         INSERT INTO gm_audit_logs (
@@ -1155,38 +1607,41 @@ export async function syncDatabaseToPostgres(pool: Pool, db: AppDatabase): Promi
         ]
       );
     }
-    await pruneMissingIds(
-      client,
-      'gm_audit_logs',
-      auditSlice.map((l) => l.id)
-    );
 
     // 16. Alerts
-    const alertSlice = db.alerts.slice(0, 300);
-    for (const alt of alertSlice) {
+    for (const alt of alertsDiff.upserts) {
       await client.query(
         `
-        INSERT INTO gm_alerts (id, type, severity, title, message, product_id, is_read, created_at)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+        INSERT INTO gm_alerts (id, type, severity, title, message, product_id, branch_id, batch_id, last_notified_at, is_read, created_at)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
         ON CONFLICT (id) DO UPDATE SET
           is_read = EXCLUDED.is_read,
-          message = EXCLUDED.message;
+          message = EXCLUDED.message,
+          title = EXCLUDED.title,
+          last_notified_at = EXCLUDED.last_notified_at;
         `,
-        [alt.id, alt.type, alt.severity, alt.title, alt.message, alt.productId ?? null, alt.isRead, alt.createdAt]
+        [
+          alt.id,
+          alt.type,
+          alt.severity,
+          alt.title,
+          alt.message,
+          alt.productId ?? null,
+          alt.branchId ?? null,
+          alt.batchId ?? null,
+          alt.lastNotifiedAt ?? null,
+          alt.isRead,
+          alt.createdAt,
+        ]
       );
     }
-    await pruneMissingIds(
-      client,
-      'gm_alerts',
-      alertSlice.map((a) => a.id)
-    );
 
     // 17. System config
-    if (db.config) {
+    if (configChanged && db.config) {
       await client.query(
         `
-        INSERT INTO gm_system_config (id, company, smtp, sms, security, theme, notifications, backup, updated_at)
-        VALUES ('primary', $1::jsonb, $2::jsonb, $3::jsonb, $4::jsonb, $5::jsonb, $6::jsonb, $7::jsonb, NOW())
+        INSERT INTO gm_system_config (id, company, smtp, sms, security, theme, notifications, backup, sales, purchases, recipes, updated_at)
+        VALUES ('primary', $1::jsonb, $2::jsonb, $3::jsonb, $4::jsonb, $5::jsonb, $6::jsonb, $7::jsonb, $8::jsonb, $9::jsonb, $10::jsonb, NOW())
         ON CONFLICT (id) DO UPDATE SET
           company = EXCLUDED.company,
           smtp = EXCLUDED.smtp,
@@ -1195,6 +1650,9 @@ export async function syncDatabaseToPostgres(pool: Pool, db: AppDatabase): Promi
           theme = EXCLUDED.theme,
           notifications = EXCLUDED.notifications,
           backup = EXCLUDED.backup,
+          sales = EXCLUDED.sales,
+          purchases = EXCLUDED.purchases,
+          recipes = EXCLUDED.recipes,
           updated_at = NOW();
         `,
         [
@@ -1205,8 +1663,78 @@ export async function syncDatabaseToPostgres(pool: Pool, db: AppDatabase): Promi
           JSON.stringify(db.config.theme),
           JSON.stringify(db.config.notifications),
           JSON.stringify(db.config.backup),
+          JSON.stringify(db.config.sales || null),
+          JSON.stringify(db.config.purchases || null),
+          JSON.stringify(db.config.recipes || null),
         ]
       );
+    }
+
+    // 18. Apply deletions in strict Child -> Parent order so FK constraints are always respected
+    if (fullReplace) {
+      await pruneMissingIds(client, 'gm_alerts', (db.alerts || []).map((a) => a.id));
+      await pruneMissingIds(client, 'gm_audit_logs', (db.auditLogs || []).map((l) => l.id));
+      await pruneMissingIds(
+        client,
+        'gm_recipe_productions',
+        (db.recipeProductions || []).map((rp) => rp.id)
+      );
+      await pruneMissingIds(
+        client,
+        'gm_purchase_requests',
+        (db.purchaseRequests || []).map((pr) => pr.id)
+      );
+      await pruneMissingIds(
+        client,
+        'gm_sales_allocations',
+        (db.allocations || []).map((a) => a.id)
+      );
+      await pruneMissingIds(
+        client,
+        'gm_stock_requisitions',
+        (db.requisitions || []).map((r) => r.id)
+      );
+      await pruneMissingIds(client, 'gm_stock_transfers', (db.transfers || []).map((t) => t.id));
+      await pruneMissingIds(client, 'gm_sales', (db.sales || []).map((s) => s.id));
+      await pruneMissingIds(client, 'gm_purchases', (db.purchases || []).map((p) => p.id));
+      await pruneMissingIds(client, 'gm_recipes', (db.recipes || []).map((r) => r.id));
+      await pruneMissingIds(client, 'gm_stock_movements', (db.movements || []).map((m) => m.id));
+      await pruneMissingIds(client, 'gm_product_batches', (db.batches || []).map((b) => b.id));
+      await pruneMissingIds(client, 'gm_products', (db.products || []).map((p) => p.id));
+      await pruneMissingIds(client, 'gm_categories', (db.categories || []).map((c) => c.id));
+      await pruneMissingIds(
+        client,
+        'gm_device_sessions',
+        (db.deviceSessions || []).map((s) => s.id)
+      );
+      await pruneMissingIds(client, 'gm_users', (db.users || []).map((u) => u.id));
+      await pruneMissingIds(client, 'gm_roles', (db.roles || []).map((r) => r.id));
+      await pruneMissingIds(client, 'gm_branches', (db.branches || []).map((b) => b.id));
+    } else if (baseline) {
+      await deleteIdsFromTable(client, 'gm_alerts', alertsDiff.deleteIds);
+      await deleteIdsFromTable(client, 'gm_audit_logs', auditLogsDiff.deleteIds);
+      await deleteIdsFromTable(client, 'gm_recipe_productions', recipeProductionsDiff.deleteIds);
+      await deleteIdsFromTable(client, 'gm_purchase_requests', purchaseRequestsDiff.deleteIds);
+      await deleteIdsFromTable(client, 'gm_sales_allocations', allocationsDiff.deleteIds);
+      await deleteIdsFromTable(client, 'gm_stock_requisitions', requisitionsDiff.deleteIds);
+      await deleteIdsFromTable(client, 'gm_stock_transfers', transfersDiff.deleteIds);
+      await deleteIdsFromTable(client, 'gm_sales', salesDiff.deleteIds);
+      await deleteIdsFromTable(client, 'gm_purchases', purchasesDiff.deleteIds);
+      await deleteIdsFromTable(client, 'gm_recipes', recipesDiff.deleteIds);
+      await deleteIdsFromTable(client, 'gm_stock_movements', movementsDiff.deleteIds);
+      await deleteIdsFromTable(client, 'gm_product_batches', batchesDiff.deleteIds);
+      await deleteIdsFromTable(client, 'gm_products', productsDiff.deleteIds);
+      await deleteIdsFromTable(client, 'gm_categories', categoriesDiff.deleteIds);
+      await deleteIdsFromTable(client, 'gm_device_sessions', sessionsDiff.deleteIds);
+      await deleteIdsFromTable(client, 'gm_users', usersDiff.deleteIds);
+      await deleteIdsFromTable(client, 'gm_roles', rolesDiff.deleteIds);
+      await deleteIdsFromTable(client, 'gm_branches', branchesDiff.deleteIds);
+    }
+
+    if (options?.auditPruneCutoff) {
+      await client.query(`DELETE FROM gm_audit_logs WHERE created_at < $1`, [
+        options.auditPruneCutoff,
+      ]);
     }
 
     await client.query('COMMIT');

@@ -32,3 +32,23 @@ export function isPlaceholderDatabaseUrl(rawUrl: string): boolean {
     lower.includes('your_password')
   );
 }
+
+export function isProductionEnv(): boolean {
+  return process.env.NODE_ENV === 'production' || Boolean(process.env.VERCEL);
+}
+
+export function hasValidPostgresConfig(): boolean {
+  const url = getDatabaseUrl();
+  return Boolean(url && !isPlaceholderDatabaseUrl(url));
+}
+
+export function isJsonMigrationAllowed(): boolean {
+  return process.env.ALLOW_JSON_MIGRATION === 'true';
+}
+
+export function isAutoSeedAllowed(): boolean {
+  if (process.env.AUTO_SEED_ON_EMPTY === 'true') return true;
+  if (process.env.AUTO_SEED_ON_EMPTY === 'false') return false;
+  return !isProductionEnv();
+}
+

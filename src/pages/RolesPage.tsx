@@ -1,9 +1,29 @@
-import React, {useState} from 'react';
-import {Edit2, Plus, ShieldCheck, Trash2} from 'lucide-react';
+import React, {useMemo, useState} from 'react';
+import {
+  Edit2,
+  KeyRound,
+  Layers,
+  LayoutGrid,
+  List,
+  Lock,
+  Plus,
+  Search,
+  Shield,
+  ShieldCheck,
+  Trash2,
+} from 'lucide-react';
 import {useAuth} from '../context/AuthContext.tsx';
 import {useToast} from '../context/ToastContext.tsx';
 import {api, getErrorMessage} from '../lib/api.ts';
 import type {ModuleKey, Role, RolePermissions} from '../types/index.ts';
+import {
+  ErpEmptyState,
+  ErpKpiCard,
+  ErpPageHeader,
+  ErpStatusBadge,
+  SortableTh,
+  useSortableData,
+} from '../components/ui/ErpPrimitives.tsx';
 import {Modal} from '../components/ui/Modal.tsx';
 import {
   TablePaginationBar,
@@ -64,6 +84,9 @@ export const RolesPage: React.FC = () => {
   const {data, can, refreshData} = useAuth();
   const {toast, confirm} = useToast();
 
+  const [search, setSearch] = useState('');
+  const [typeFilter, setTypeFilter] = useState<'ALL' | 'SYSTEM' | 'CUSTOM'>('ALL');
+  const [viewMode, setViewMode] = useState<'table' | 'cards'>('cards');
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<Role | null>(null);
   const [saving, setSaving] = useState(false);
@@ -74,7 +97,64 @@ export const RolesPage: React.FC = () => {
   const [permissions, setPermissions] = useState<RolePermissions>(emptyPermissions);
 
   const roles = data?.roles || [];
-  const pagination = useTablePagination(roles);
+  const users = data?.users || [];
+
+  const getGrantedCount = (r: Role) => {
+    const modCount = MODULES_META.reduce(
+      (sum, m) =>
+        sum + ACTION_KEYS.filter((act) => Boolean(r.permissions?.modules?.[m.key]?.[act])).length,
+      0
+    );
+    const spCount = SPECIAL_KEYS.filter((sp) => Boolean(r.permissions?.special?.[sp])).length;
+    return modCount + spCount;
+  };
+
+  const userCountByRole = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const u of users) {
+      if (u.deletedAt) continue;
+      map.set(u.roleId, (map.get(u.roleId) || 0) + 1);
+    }
+    return map;
+  }, [users]);
+
+  const roleSummary = useMemo(() => {
+    const systemCount = roles.filter((r) => r.isSystem).length;
+    const customCount = roles.filter((r) => !r.isSystem).length;
+    return {
+      total: roles.length,
+      systemCount,
+      customCount,
+      totalMatrix: TOTAL_PRIVILEGES,
+    };
+  }, [roles]);
+
+  const filteredRoles = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return roles.filter((r) => {
+      if (typeFilter === 'SYSTEM' && !r.isSystem) return false;
+      if (typeFilter === 'CUSTOM' && r.isSystem) return false;
+      if (!q) return true;
+      return (
+        r.name.toLowerCase().includes(q) ||
+        (r.description || '').toLowerCase().includes(q)
+      );
+    });
+  }, [roles, typeFilter, search]);
+
+  const sortAccessors = useMemo(
+    () => ({
+      name: (r: Role) => r.name,
+      type: (r: Role) => (r.isSystem ? 'System' : 'Custom'),
+      users: (r: Role) => userCountByRole.get(r.id) || 0,
+      privileges: (r: Role) => getGrantedCount(r),
+      otp: (r: Role) => r.otpExpirationMinutes ?? 5,
+    }),
+    [userCountByRole]
+  );
+
+  const {sortedItems, sort, toggleSort} = useSortableData(filteredRoles, sortAccessors);
+  const pagination = useTablePagination(sortedItems);
 
   const openCreate = () => {
     setEditing(null);
@@ -209,30 +289,113 @@ export const RolesPage: React.FC = () => {
 
   return (
     <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <h1
-            className="text-2xl font-bold tracking-tight"
-            style={{color: 'var(--brand-primary)'}}
-          >
-            Dynamic Role & RBAC Matrix
-          </h1>
-          <p className="text-xs sm:text-sm text-black dark:text-white mt-1">
-            Control module visibility, action permissions, password resets, and manual recipe overrides per role.
-          </p>
-        </div>
+      <ErpPageHeader
+        title="Dynamic Role & RBAC Matrix"
+        subtitle="Control module visibility, action privileges, password resets, and manual recipe overrides per role."
+        badge={`${roles.length} Roles · ${TOTAL_PRIVILEGES} Privileges`}
+        actions={
+          <>
+            <div className="inline-flex rounded-[10px] border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-0.5">
+              <button
+                type="button"
+                onClick={() => setViewMode('table')}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                  viewMode === 'table'
+                    ? 'bg-[#2563EB] text-white'
+                    : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                }`}
+              >
+                <List className="w-3.5 h-3.5" />
+                Table
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('cards')}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                  viewMode === 'cards'
+                    ? 'bg-[#2563EB] text-white'
+                    : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                }`}
+              >
+                <LayoutGrid className="w-3.5 h-3.5" />
+                Cards
+              </button>
+            </div>
+            {can('roles', 'create') && (
+              <button
+                type="button"
+                onClick={openCreate}
+                style={{backgroundColor: 'var(--brand-btn)'}}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-[10px] text-xs sm:text-sm font-semibold text-white hover:opacity-95 whitespace-nowrap shadow-2xs"
+              >
+                <Plus className="w-4 h-4" />
+                Define New Role
+              </button>
+            )}
+          </>
+        }
+      />
 
-        {can('roles', 'create') && (
-          <button
-            type="button"
-            onClick={openCreate}
-            style={{backgroundColor: 'var(--brand-btn)'}}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold text-white hover:opacity-95 whitespace-nowrap"
-          >
-            <Plus className="w-4 h-4" />
-            Define New Role
-          </button>
-        )}
+      {/* 4 Summary Role KPI Cards */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <ErpKpiCard
+          label="Total Roles"
+          value={roleSummary.total}
+          icon={Shield}
+          tone="primary"
+          subtitle="Active RBAC profiles"
+          active={typeFilter === 'ALL'}
+          onClick={() => setTypeFilter('ALL')}
+        />
+        <ErpKpiCard
+          label="System Roles"
+          value={roleSummary.systemCount}
+          icon={Lock}
+          tone="neutral"
+          subtitle="Built-in ERP templates"
+          active={typeFilter === 'SYSTEM'}
+          onClick={() => setTypeFilter((prev) => (prev === 'SYSTEM' ? 'ALL' : 'SYSTEM'))}
+        />
+        <ErpKpiCard
+          label="Custom Roles"
+          value={roleSummary.customCount}
+          icon={Layers}
+          tone="success"
+          subtitle="Organization-defined"
+          active={typeFilter === 'CUSTOM'}
+          onClick={() => setTypeFilter((prev) => (prev === 'CUSTOM' ? 'ALL' : 'CUSTOM'))}
+        />
+        <ErpKpiCard
+          label="Permission Matrix"
+          value={roleSummary.totalMatrix}
+          icon={KeyRound}
+          tone="warning"
+          subtitle={`${MODULES_META.length} modules + ${SPECIAL_KEYS.length} special rules`}
+        />
+      </div>
+
+      {/* Filter Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-[10px] border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 shadow-2xs">
+        <div className="relative flex-1 min-w-[220px] max-w-md">
+          <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+          <input
+            type="text"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search role name or description..."
+            className="w-full pl-9 pr-3 py-2 text-xs sm:text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white"
+          />
+        </div>
+        <select
+          aria-label="Filter role type"
+          value={typeFilter}
+          onChange={(e) => setTypeFilter(e.target.value as 'ALL' | 'SYSTEM' | 'CUSTOM')}
+          className="px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white"
+        >
+          <option value="ALL">All Role Types</option>
+          <option value="SYSTEM">System Roles</option>
+          <option value="CUSTOM">Custom Roles</option>
+        </select>
       </div>
 
       <TablePaginationBar
@@ -246,77 +409,174 @@ export const RolesPage: React.FC = () => {
         onPageChange={pagination.setCurrentPage}
       />
 
-      <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-        {pagination.paginatedItems.map((r) => {
-          const grantedModulePrivs = MODULES_META.reduce(
-            (sum, m) =>
-              sum +
-              ACTION_KEYS.filter((act) => Boolean(r.permissions?.modules?.[m.key]?.[act]))
-                .length,
-            0
-          );
-          const grantedSpecialPrivs = SPECIAL_KEYS.filter((sp) =>
-            Boolean(r.permissions?.special?.[sp])
-          ).length;
-          const grantedPrivileges = grantedModulePrivs + grantedSpecialPrivs;
-
-          return (
-            <div
-              key={r.id}
-              className="rounded-2xl border border-[var(--brand-primary)] bg-white dark:bg-slate-900 p-5 flex flex-col justify-between gap-4"
-            >
-              <div>
-                <div className="flex items-start justify-between gap-3">
-                  <div className="flex items-center gap-2.5">
-                    <ShieldCheck
-                      className="w-5 h-5 shrink-0"
-                      style={{color: 'var(--brand-primary)'}}
-                    />
-                    <h3
-                      className="text-base font-bold"
-                      style={{color: 'var(--brand-primary)'}}
-                    >
-                      {r.name}
-                    </h3>
-                  </div>
-                  <div className="flex items-center gap-1">
-                    {can('roles', 'update') && (
-                      <button
-                        type="button"
-                        onClick={() => openEdit(r)}
-                        className="p-1.5 rounded-lg text-black dark:text-white hover:bg-slate-100 dark:hover:bg-slate-800"
-                        title="Edit role permissions"
+      {viewMode === 'table' ? (
+        <div className="erp-card">
+          <div className="erp-table-wrap">
+            <table className="erp-table">
+              <thead>
+                <tr>
+                  <SortableTh label="Role Name" sortKey="name" sort={sort} onSort={toggleSort} />
+                  <SortableTh label="Classification" sortKey="type" sort={sort} onSort={toggleSort} />
+                  <SortableTh label="Assigned Users" sortKey="users" sort={sort} onSort={toggleSort} align="right" />
+                  <SortableTh label="Privileges" sortKey="privileges" sort={sort} onSort={toggleSort} />
+                  <SortableTh label="OTP Window" sortKey="otp" sort={sort} onSort={toggleSort} align="right" />
+                  <th className="sticky top-0 z-10 bg-slate-50 dark:bg-slate-800/95 border-b border-slate-200 dark:border-slate-700 px-3.5 py-2.5 text-xs font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-300">
+                    Description
+                  </th>
+                  <th className="sticky top-0 z-10 bg-slate-50 dark:bg-slate-800/95 border-b border-slate-200 dark:border-slate-700 px-3.5 py-2.5 text-xs font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-300 text-right">
+                    Actions
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                {pagination.paginatedItems.map((r) => {
+                  const grantedPrivileges = getGrantedCount(r);
+                  const pct = Math.round((grantedPrivileges / TOTAL_PRIVILEGES) * 100);
+                  const userCount = userCountByRole.get(r.id) || 0;
+                  return (
+                    <tr key={r.id}>
+                      <td>
+                        <div className="flex items-center gap-2">
+                          <ShieldCheck className="w-4 h-4 text-[#2563EB] shrink-0" />
+                          <span className="font-semibold text-slate-900 dark:text-white">
+                            {r.name}
+                          </span>
+                        </div>
+                      </td>
+                      <td className="whitespace-nowrap">
+                        <ErpStatusBadge
+                          label={r.isSystem ? 'System Default' : 'Custom Role'}
+                          tone={r.isSystem ? 'neutral' : 'primary'}
+                        />
+                      </td>
+                      <td className="text-right font-mono tabular-nums font-semibold text-slate-900 dark:text-white">
+                        {userCount}
+                      </td>
+                      <td className="min-w-[170px]">
+                        <div className="flex items-center justify-between text-xs font-mono tabular-nums mb-1">
+                          <span className="font-semibold text-slate-900 dark:text-white">
+                            {grantedPrivileges}/{TOTAL_PRIVILEGES}
+                          </span>
+                          <span className="text-slate-500 dark:text-slate-400">{pct}%</span>
+                        </div>
+                        <div className="h-1.5 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                          <div
+                            className="h-full rounded-full bg-[#2563EB]"
+                            style={{width: `${pct}%`}}
+                          />
+                        </div>
+                      </td>
+                      <td className="text-right font-mono tabular-nums text-slate-700 dark:text-slate-300 whitespace-nowrap">
+                        {r.otpExpirationMinutes ?? 5} min
+                      </td>
+                      <td className="text-xs text-slate-600 dark:text-slate-300 max-w-xs">
+                        {r.description || 'Custom enterprise RBAC role.'}
+                      </td>
+                      <td className="text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1">
+                          {can('roles', 'update') && (
+                            <button
+                              type="button"
+                              onClick={() => openEdit(r)}
+                              className="p-1.5 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+                              title="Edit role matrix"
+                            >
+                              <Edit2 className="w-4 h-4" />
+                            </button>
+                          )}
+                          {can('roles', 'delete') && r.id !== 'role-super-admin' && (
+                            <button
+                              type="button"
+                              onClick={() => void handleSoftDelete(r)}
+                              className="p-1.5 rounded-lg text-slate-600 dark:text-slate-300 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40"
+                              title="Delete role"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+                {filteredRoles.length === 0 && (
+                  <tr>
+                    <td colSpan={7} className="p-0">
+                      <ErpEmptyState
+                        icon={Shield}
+                        title="No roles match your filters"
+                        description="Try clearing your search or switching role type."
+                      />
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+          {pagination.paginatedItems.map((r) => {
+            const grantedPrivileges = getGrantedCount(r);
+            const userCount = userCountByRole.get(r.id) || 0;
+            return (
+              <div
+                key={r.id}
+                className="erp-card p-5 flex flex-col justify-between gap-4"
+              >
+                <div>
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="flex items-center gap-2.5">
+                      <ShieldCheck className="w-5 h-5 shrink-0" style={{color: 'var(--brand-primary)'}} />
+                      <h3
+                        className="text-base font-bold"
+                        style={{color: 'var(--brand-heading)'}}
                       >
-                        <Edit2 className="w-4 h-4" />
-                      </button>
-                    )}
-                    {can('roles', 'delete') && r.id !== 'role-super-admin' && (
-                      <button
-                        type="button"
-                        onClick={() => void handleSoftDelete(r)}
-                        className="p-1.5 rounded-lg text-black dark:text-white hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40"
-                        title="Delete role"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    )}
+                        {r.name}
+                      </h3>
+                    </div>
+                    <div className="flex items-center gap-1">
+                      {can('roles', 'update') && (
+                        <button
+                          type="button"
+                          onClick={() => openEdit(r)}
+                          className="p-1.5 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+                          title="Edit role permissions"
+                        >
+                          <Edit2 className="w-4 h-4" />
+                        </button>
+                      )}
+                      {can('roles', 'delete') && r.id !== 'role-super-admin' && (
+                        <button
+                          type="button"
+                          onClick={() => void handleSoftDelete(r)}
+                          className="p-1.5 rounded-lg text-slate-600 dark:text-slate-300 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40"
+                          title="Delete role"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      )}
+                    </div>
                   </div>
+                  <p className="mt-2 text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                    {r.description || 'Custom enterprise RBAC role.'}
+                  </p>
                 </div>
-                <p className="mt-2 text-xs text-black dark:text-white leading-relaxed">
-                  {r.description || 'Custom enterprise RBAC role.'}
-                </p>
-              </div>
 
-              <div className="pt-3 border-t border-[var(--brand-primary)]/30 flex items-center justify-between text-xs text-black dark:text-white">
-                <span className="font-mono font-medium">
-                  {grantedPrivileges}/{TOTAL_PRIVILEGES} Privileges · OTP: {r.otpExpirationMinutes ?? 5}m
-                </span>
-                <span className="font-medium">{r.isSystem ? 'System Default' : 'Custom Role'}</span>
+                <div className="pt-3 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between text-xs text-slate-600 dark:text-slate-300">
+                  <span className="font-mono font-medium">
+                    {grantedPrivileges}/{TOTAL_PRIVILEGES} · {userCount} users · OTP {r.otpExpirationMinutes ?? 5}m
+                  </span>
+                  <ErpStatusBadge
+                    label={r.isSystem ? 'System Default' : 'Custom Role'}
+                    tone={r.isSystem ? 'neutral' : 'primary'}
+                  />
+                </div>
               </div>
-            </div>
-          );
-        })}
-      </div>
+            );
+          })}
+        </div>
+      )}
 
       {/* Define / Edit Role Matrix Modal */}
       <Modal
@@ -485,7 +745,7 @@ export const RolesPage: React.FC = () => {
                     }))
                   }
                 />
-                Manual Recipe Stock Override
+                Manual Recipe Raw Material Override
               </label>
               <label className="inline-flex items-center gap-2 cursor-pointer">
                 <input

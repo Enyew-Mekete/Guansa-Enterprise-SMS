@@ -32,13 +32,29 @@ const queryClient = new QueryClient({
   },
 });
 
+const DEFAULT_ROUTE_ORDER: Array<{module: ModuleKey; path: string}> = [
+  {module: 'sales', path: '/sales'},
+  {module: 'products', path: '/products'},
+  {module: 'inventory', path: '/inventory'},
+  {module: 'purchases', path: '/purchases'},
+  {module: 'requisitions', path: '/raw-materials'},
+  {module: 'recipes', path: '/recipes'},
+  {module: 'categories', path: '/categories'},
+  {module: 'reports', path: '/reports'},
+  {module: 'alerts', path: '/alerts'},
+  {module: 'roles', path: '/roles'},
+  {module: 'users', path: '/users'},
+  {module: 'auditLogs', path: '/audit-logs'},
+  {module: 'settings', path: '/settings'},
+];
+
 const ModuleGuard: React.FC<{
   module: ModuleKey;
   children: React.ReactNode;
 }> = ({module, children}) => {
   const {can} = useAuth();
 
-  if (module !== 'dashboard' && !can(module, 'view')) {
+  if (!can(module, 'view')) {
     return (
       <div className="bg-white dark:bg-slate-900 border border-[var(--brand-primary)] rounded-xl p-10 text-center max-w-lg mx-auto mt-10">
         <div className="w-12 h-12 rounded-xl bg-red-50 dark:bg-red-950/50 text-red-600 dark:text-red-400 flex items-center justify-center mx-auto mb-3">
@@ -58,6 +74,22 @@ const ModuleGuard: React.FC<{
   }
 
   return <>{children}</>;
+};
+
+const DefaultHomeRoute: React.FC = () => {
+  const {can} = useAuth();
+  if (can('dashboard', 'view')) {
+    return <DashboardPage />;
+  }
+  const fallback = DEFAULT_ROUTE_ORDER.find((r) => can(r.module, 'view'));
+  if (fallback) {
+    return <Navigate to={fallback.path} replace />;
+  }
+  return (
+    <ModuleGuard module="dashboard">
+      <DashboardPage />
+    </ModuleGuard>
+  );
 };
 
 const AppRoutes: React.FC = () => {
@@ -89,7 +121,7 @@ const AppRoutes: React.FC = () => {
       <Route element={<AppLayout />}>
         <Route
           path="/"
-          element={<DashboardPage />}
+          element={<DefaultHomeRoute />}
         />
         <Route
           path="/products"

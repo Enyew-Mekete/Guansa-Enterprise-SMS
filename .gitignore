@@ -7,3 +7,7 @@ build
 .vscode
 coverage
 *.log
+.aistudio/
+dev-dist/
+.vercel/
+*.tsbuildinfo

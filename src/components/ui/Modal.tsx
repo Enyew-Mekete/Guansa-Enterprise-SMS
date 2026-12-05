@@ -47,18 +47,15 @@ export const Modal: React.FC<ModalProps> = ({
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className={`w-full ${sizeMap[size]} max-h-[92vh] flex flex-col rounded-2xl border border-[var(--brand-primary)] bg-white dark:bg-slate-900 text-black dark:text-white shadow-2xl overflow-hidden`}
+        className={`w-full ${sizeMap[size]} max-h-[92vh] flex flex-col rounded-[10px] border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-2xl overflow-hidden`}
       >
-        <div className="flex items-start justify-between gap-4 px-6 py-4 border-b border-[var(--brand-primary)]/30 shrink-0">
+        <div className="flex items-start justify-between gap-4 px-6 py-4 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 shrink-0">
           <div>
-            <h2
-              className="text-lg font-semibold tracking-tight"
-              style={{color: 'var(--brand-primary)'}}
-            >
+            <h2 className="text-[20px] font-semibold tracking-tight text-slate-900 dark:text-white leading-snug">
               {title}
             </h2>
             {subtitle && (
-              <p className="text-xs text-black dark:text-white mt-0.5">
+              <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5">
                 {subtitle}
               </p>
             )}
@@ -66,17 +63,19 @@ export const Modal: React.FC<ModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 rounded-lg text-black dark:text-white hover:bg-slate-100 dark:hover:bg-slate-800"
+            className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-slate-200/60 dark:hover:bg-slate-700/60"
             aria-label="Close modal"
           >
-            <X className="w-5 h-5" />
+            <X className="w-4 h-4" />
           </button>
         </div>
 
-        <div className="flex-1 overflow-y-auto px-6 py-5 text-black dark:text-white">{children}</div>
+        <div className="flex-1 overflow-y-auto px-6 py-5 text-slate-900 dark:text-slate-100">
+          {children}
+        </div>
 
         {footer && (
-          <div className="px-6 py-4 border-t border-[var(--brand-primary)]/30 bg-white dark:bg-slate-900 flex items-center justify-end gap-3 shrink-0">
+          <div className="px-6 py-3.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 flex items-center justify-end gap-2.5 shrink-0">
             {footer}
           </div>
         )}

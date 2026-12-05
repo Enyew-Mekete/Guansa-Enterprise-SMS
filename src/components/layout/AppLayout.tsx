@@ -104,11 +104,11 @@ export const AppLayout: React.FC = () => {
   const [rawMaterialsOpen, setRawMaterialsOpen] = useState(
     () => location.pathname === '/raw-materials' || location.pathname === '/stock-requests'
   );
+  const [purchasesOpen, setPurchasesOpen] = useState(() => location.pathname === '/purchases');
   const [notifOpen, setNotifOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
   const [guideOpen, setGuideOpen] = useState(false);
 
-  // Global search state
   const [searchQuery, setSearchQuery] = useState('');
   const [searchFocused, setSearchFocused] = useState(false);
   const [searchResults, setSearchResults] = useState<SearchResult[]>([]);
@@ -123,7 +123,6 @@ export const AppLayout: React.FC = () => {
   const searchBoxRef = useRef<HTMLDivElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Password Change Modal
   const [pwModalOpen, setPwModalOpen] = useState(false);
   const [oldPassword, setOldPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
@@ -137,18 +136,16 @@ export const AppLayout: React.FC = () => {
   }, [user?.mustChangePassword]);
 
   useEffect(() => {
-    if (location.pathname === '/categories') {
-      setCategoriesOpen(true);
-    }
-    if (location.pathname === '/inventory') {
-      setInventoryOpen(true);
-    }
+    if (location.pathname === '/categories') setCategoriesOpen(true);
+    if (location.pathname === '/inventory') setInventoryOpen(true);
     if (location.pathname === '/raw-materials' || location.pathname === '/stock-requests') {
       setRawMaterialsOpen(true);
     }
+    if (location.pathname === '/purchases') {
+      setPurchasesOpen(true);
+    }
   }, [location.pathname]);
 
-  // Keyboard shortcut Ctrl+K / Cmd+K for Global Search
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
@@ -160,7 +157,6 @@ export const AppLayout: React.FC = () => {
     return () => window.removeEventListener('keydown', onKey);
   }, []);
 
-  // Close popovers on outside click
   useEffect(() => {
     const onClick = (e: MouseEvent) => {
       if (searchBoxRef.current && !searchBoxRef.current.contains(e.target as Node)) {
@@ -171,7 +167,6 @@ export const AppLayout: React.FC = () => {
     return () => document.removeEventListener('mousedown', onClick);
   }, []);
 
-  // Real-time search (server + offline client fallback)
   useEffect(() => {
     const q = searchQuery.trim();
     if (!q) {
@@ -181,13 +176,11 @@ export const AppLayout: React.FC = () => {
     const timer = window.setTimeout(async () => {
       if (isOnline) {
         try {
-          const res = await api.get<{results: SearchResult[]}>('/search', {
-            params: {q},
-          });
+          const res = await api.get<{results: SearchResult[]}>('/search', {params: {q}});
           setSearchResults(res.data.results);
           return;
         } catch {
-          // fall through to offline search
+          // fallback to offline search
         }
       }
       if (!data) return;
@@ -272,6 +265,29 @@ export const AppLayout: React.FC = () => {
           });
         }
       }
+      for (const pr of data.purchaseRequests || []) {
+        const itemsMatch = (pr.items || []).some(
+          (it) =>
+            it.materialName.toLowerCase().includes(ql) ||
+            (it.sku || '').toLowerCase().includes(ql)
+        );
+        if (
+          !pr.deletedAt &&
+          (pr.requestCode.toLowerCase().includes(ql) ||
+            pr.materialName.toLowerCase().includes(ql) ||
+            pr.sku.toLowerCase().includes(ql) ||
+            (pr.requestedByName || '').toLowerCase().includes(ql) ||
+            itemsMatch)
+        ) {
+          local.push({
+            id: pr.id,
+            entityType: 'Purchase Request',
+            title: `${pr.requestCode} — ${pr.materialName}`,
+            subtitle: `${pr.requestedQty} ${pr.unit} · ${pr.requestedByName} · ${pr.status}`,
+            route: can('purchases', 'view') ? '/purchases?tab=requests' : '/inventory?tab=purchaseRequests',
+          });
+        }
+      }
       setSearchResults(local.slice(0, 15));
     }, 180);
 
@@ -293,10 +309,7 @@ export const AppLayout: React.FC = () => {
   };
 
   const visibleNavItems = useMemo(
-    () =>
-      NAV_ITEMS.filter(
-        (item) => item.module === 'dashboard' || can(item.module, 'view')
-      ),
+    () => NAV_ITEMS.filter((item) => can(item.module, 'view')),
     [can]
   );
 
@@ -341,6 +354,13 @@ export const AppLayout: React.FC = () => {
         (p) => !p.deletedAt && (p.status === 'PENDING_VERIFICATION' || p.status === 'VERIFIED')
       ).length,
     [data?.purchases]
+  );
+
+  const pendingPurchaseRequestsCount = useMemo(
+    () =>
+      (data?.purchaseRequests || []).filter((r) => !r.deletedAt && r.status === 'PENDING')
+        .length,
+    [data?.purchaseRequests]
   );
 
   const handleMarkAllRead = async () => {
@@ -394,20 +414,24 @@ export const AppLayout: React.FC = () => {
   const sidebarContent = (
     <div
       style={sidebarStyle}
-      className={`flex flex-col h-full border-r border-[var(--brand-primary)] ${
+      className={`flex flex-col h-full border-r border-slate-200 dark:border-slate-800 ${
         hasCustomSidebarBg ? '' : 'bg-white dark:bg-slate-900'
       }`}
     >
       {/* Brand Lockup */}
-      <div className="h-16 px-5 flex items-center gap-3 border-b border-[var(--brand-primary)]/30 shrink-0">
+      <div className="h-14 px-4 flex items-center gap-2.5 border-b border-slate-200 dark:border-slate-800 shrink-0">
         <img
           src="/logo.png"
           alt="Guansa Ma'ed Logo"
-          className="w-9 h-9 rounded-xl object-contain shrink-0"
+          className="w-8 h-8 rounded-lg object-contain shrink-0"
         />
         <div className="min-w-0">
           <p
-            style={hasCustomSidebarText ? {color: theme.sidebarTextColor} : {color: 'var(--brand-primary)'}}
+            style={
+              hasCustomSidebarText
+                ? {color: theme.sidebarTextColor}
+                : {color: 'var(--brand-primary)'}
+            }
             className="text-sm font-bold tracking-tight truncate"
           >
             {data?.config?.company?.name || "Guansa Ma'ed"}
@@ -415,37 +439,31 @@ export const AppLayout: React.FC = () => {
           <p
             style={
               hasCustomSidebarText
-                ? {color: theme.sidebarTextColor, opacity: 0.85}
+                ? {color: theme.sidebarTextColor, opacity: 0.8}
                 : undefined
             }
-            className={`text-[11px] truncate ${
-              hasCustomSidebarText ? '' : 'text-black dark:text-white'
+            className={`text-[10.5px] font-medium truncate ${
+              hasCustomSidebarText ? '' : 'text-slate-500 dark:text-slate-400'
             }`}
           >
-            Stock & Recipe ERP
+            Enterprise ERP Suite
           </p>
         </div>
       </div>
 
-      {/* Scrollable Navigation Links inside Fixed Sidebar */}
-      <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-1">
+      {/* Scrollable Compact Navigation */}
+      <nav className="flex-1 overflow-y-auto px-2.5 py-3 space-y-0.5">
         {visibleNavItems.map((item) => {
           const Icon = item.icon;
           const active = location.pathname === item.to;
 
           if (item.module === 'categories') {
-            const catSubItems: Array<{
-              label: string;
-              to: string;
-              icon: React.ComponentType<{className?: string}>;
-              isActive: boolean;
-            }> = [
+            const catSubItems = [
               {
                 label: 'All Categories',
                 to: '/categories',
                 icon: FolderTree,
-                isActive:
-                  location.pathname === '/categories' && !currentTypeParam,
+                isActive: location.pathname === '/categories' && !currentTypeParam,
               },
               {
                 label: 'Product Category',
@@ -464,7 +482,7 @@ export const AppLayout: React.FC = () => {
             ];
 
             return (
-              <div key={item.to} className="space-y-1">
+              <div key={item.to} className="space-y-0.5">
                 <button
                   type="button"
                   onClick={() => {
@@ -486,27 +504,27 @@ export const AppLayout: React.FC = () => {
                       ? {color: theme.sidebarTextColor}
                       : undefined
                   }
-                  className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-sm font-medium transition-colors whitespace-nowrap ${
+                  className={`w-full flex items-center justify-between px-3 py-2 rounded-lg text-[13px] font-medium transition-colors whitespace-nowrap ${
                     active
                       ? 'font-semibold'
                       : hasCustomSidebarText
                       ? 'hover:bg-black/5 dark:hover:bg-white/10'
-                      : 'text-black dark:text-white hover:bg-slate-100 dark:hover:bg-slate-800/70'
+                      : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800/70'
                   }`}
                 >
-                  <span className="flex items-center gap-3 min-w-0">
+                  <span className="flex items-center gap-2.5 min-w-0">
                     <Icon className="w-4 h-4 shrink-0" />
                     <span className="truncate">{item.label}</span>
                   </span>
                   <ChevronDown
-                    className={`w-4 h-4 shrink-0 transition-transform ${
+                    className={`w-3.5 h-3.5 shrink-0 transition-transform ${
                       categoriesOpen ? 'rotate-180' : ''
                     }`}
                   />
                 </button>
 
                 {categoriesOpen && (
-                  <div className="pl-4 ml-3 border-l border-[var(--brand-primary)]/40 space-y-0.5">
+                  <div className="pl-3.5 ml-3 border-l border-slate-200 dark:border-slate-700 space-y-0.5">
                     {catSubItems.map((sub) => {
                       const SubIcon = sub.icon;
                       return (
@@ -521,15 +539,15 @@ export const AppLayout: React.FC = () => {
                                   color: 'var(--brand-primary)',
                                 }
                               : hasCustomSidebarText
-                              ? {color: theme.sidebarTextColor, opacity: 0.9}
+                              ? {color: theme.sidebarTextColor, opacity: 0.85}
                               : undefined
                           }
-                          className={`flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
+                          className={`flex items-center gap-2 px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
                             sub.isActive
                               ? 'font-semibold'
                               : hasCustomSidebarText
                               ? 'hover:bg-black/5 dark:hover:bg-white/10'
-                              : 'text-black dark:text-white hover:bg-slate-100 dark:hover:bg-slate-800/70'
+                              : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/70'
                           }`}
                         >
                           <SubIcon className="w-3.5 h-3.5 shrink-0" />
@@ -544,13 +562,7 @@ export const AppLayout: React.FC = () => {
           }
 
           if (item.module === 'inventory') {
-            const subItems: Array<{
-              label: string;
-              to: string;
-              icon: React.ComponentType<{className?: string}>;
-              visible: boolean;
-              isActive: boolean;
-            }> = [
+            const subItems = [
               {
                 label: 'Stock Overview',
                 to: '/inventory',
@@ -559,7 +571,17 @@ export const AppLayout: React.FC = () => {
                 isActive:
                   location.pathname === '/inventory' &&
                   !currentActionParam &&
-                  currentTabParam !== 'receiveQueue',
+                  currentTabParam !== 'receiveQueue' &&
+                  currentTabParam !== 'purchaseRequests',
+              },
+              {
+                label: 'Purchase Requests',
+                to: '/inventory?tab=purchaseRequests',
+                icon: FileText,
+                visible: true,
+                isActive:
+                  location.pathname === '/inventory' &&
+                  currentTabParam === 'purchaseRequests',
               },
               {
                 label: 'Stock Receive Queue',
@@ -596,7 +618,7 @@ export const AppLayout: React.FC = () => {
             ].filter((s) => s.visible);
 
             return (
-              <div key={item.to} className="space-y-1">
+              <div key={item.to} className="space-y-0.5">
                 <button
                   type="button"
                   onClick={() => setInventoryOpen((prev) => !prev)}
@@ -610,27 +632,27 @@ export const AppLayout: React.FC = () => {
                       ? {color: theme.sidebarTextColor}
                       : undefined
                   }
-                  className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-sm font-medium transition-colors whitespace-nowrap ${
+                  className={`w-full flex items-center justify-between px-3 py-2 rounded-lg text-[13px] font-medium transition-colors whitespace-nowrap ${
                     active
                       ? 'font-semibold'
                       : hasCustomSidebarText
                       ? 'hover:bg-black/5 dark:hover:bg-white/10'
-                      : 'text-black dark:text-white hover:bg-slate-100 dark:hover:bg-slate-800/70'
+                      : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800/70'
                   }`}
                 >
-                  <span className="flex items-center gap-3 min-w-0">
+                  <span className="flex items-center gap-2.5 min-w-0">
                     <Icon className="w-4 h-4 shrink-0" />
                     <span className="truncate">{item.label}</span>
                   </span>
                   <ChevronDown
-                    className={`w-4 h-4 shrink-0 transition-transform ${
+                    className={`w-3.5 h-3.5 shrink-0 transition-transform ${
                       inventoryOpen ? 'rotate-180' : ''
                     }`}
                   />
                 </button>
 
                 {inventoryOpen && (
-                  <div className="pl-4 ml-3 border-l border-[var(--brand-primary)]/40 space-y-0.5">
+                  <div className="pl-3.5 ml-3 border-l border-slate-200 dark:border-slate-700 space-y-0.5">
                     {subItems.map((sub) => {
                       const SubIcon = sub.icon;
                       return (
@@ -645,21 +667,27 @@ export const AppLayout: React.FC = () => {
                                   color: 'var(--brand-primary)',
                                 }
                               : hasCustomSidebarText
-                              ? {color: theme.sidebarTextColor, opacity: 0.9}
+                              ? {color: theme.sidebarTextColor, opacity: 0.85}
                               : undefined
                           }
-                          className={`flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
+                          className={`flex items-center gap-2 px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
                             sub.isActive
                               ? 'font-semibold'
                               : hasCustomSidebarText
                               ? 'hover:bg-black/5 dark:hover:bg-white/10'
-                              : 'text-black dark:text-white hover:bg-slate-100 dark:hover:bg-slate-800/70'
+                              : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/70'
                           }`}
                         >
                           <SubIcon className="w-3.5 h-3.5 shrink-0" />
                           <span className="truncate flex-1">{sub.label}</span>
+                          {sub.to === '/inventory?tab=purchaseRequests' &&
+                            pendingPurchaseRequestsCount > 0 && (
+                              <span className="text-[11px] font-mono font-bold text-[#F59E0B]">
+                                {pendingPurchaseRequestsCount}
+                              </span>
+                            )}
                           {sub.to === '/inventory?tab=receiveQueue' && pendingPurchasesCount > 0 && (
-                            <span className="text-[11px] font-mono font-bold text-amber-600 dark:text-amber-400">
+                            <span className="text-[11px] font-mono font-bold text-[#F59E0B]">
                               {pendingPurchasesCount}
                             </span>
                           )}
@@ -675,19 +703,12 @@ export const AppLayout: React.FC = () => {
           if (item.module === 'requisitions') {
             const isReqRoute =
               location.pathname === '/raw-materials' || location.pathname === '/stock-requests';
-            const reqSubItems: Array<{
-              label: string;
-              to: string;
-              icon: React.ComponentType<{className?: string}>;
-              isActive: boolean;
-              badge?: number;
-            }> = [
+            const reqSubItems = [
               {
                 label: 'Available Raw Material',
                 to: '/raw-materials?tab=available',
                 icon: Boxes,
-                isActive:
-                  isReqRoute && (!currentTabParam || currentTabParam === 'available'),
+                isActive: isReqRoute && (!currentTabParam || currentTabParam === 'available'),
               },
               {
                 label: 'My Usage',
@@ -707,7 +728,7 @@ export const AppLayout: React.FC = () => {
             ];
 
             return (
-              <div key={item.to} className="space-y-1">
+              <div key={item.to} className="space-y-0.5">
                 <button
                   type="button"
                   onClick={() => {
@@ -729,26 +750,26 @@ export const AppLayout: React.FC = () => {
                       ? {color: theme.sidebarTextColor}
                       : undefined
                   }
-                  className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-sm font-medium transition-colors whitespace-nowrap ${
+                  className={`w-full flex items-center justify-between px-3 py-2 rounded-lg text-[13px] font-medium transition-colors whitespace-nowrap ${
                     isReqRoute
                       ? 'font-semibold'
                       : hasCustomSidebarText
                       ? 'hover:bg-black/5 dark:hover:bg-white/10'
-                      : 'text-black dark:text-white hover:bg-slate-100 dark:hover:bg-slate-800/70'
+                      : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800/70'
                   }`}
                 >
-                  <span className="flex items-center gap-3 min-w-0">
+                  <span className="flex items-center gap-2.5 min-w-0">
                     <Icon className="w-4 h-4 shrink-0" />
                     <span className="truncate">{item.label}</span>
                   </span>
                   <span className="flex items-center gap-1.5 shrink-0">
                     {pendingReqsCount > 0 && (
-                      <span className="text-xs font-mono font-semibold text-amber-600 dark:text-amber-400">
+                      <span className="text-xs font-mono font-semibold text-[#F59E0B]">
                         {pendingReqsCount}
                       </span>
                     )}
                     <ChevronDown
-                      className={`w-4 h-4 shrink-0 transition-transform ${
+                      className={`w-3.5 h-3.5 shrink-0 transition-transform ${
                         rawMaterialsOpen ? 'rotate-180' : ''
                       }`}
                     />
@@ -756,7 +777,7 @@ export const AppLayout: React.FC = () => {
                 </button>
 
                 {rawMaterialsOpen && (
-                  <div className="pl-4 ml-3 border-l border-[var(--brand-primary)]/40 space-y-0.5">
+                  <div className="pl-3.5 ml-3 border-l border-slate-200 dark:border-slate-700 space-y-0.5">
                     {reqSubItems.map((sub) => {
                       const SubIcon = sub.icon;
                       return (
@@ -771,21 +792,132 @@ export const AppLayout: React.FC = () => {
                                   color: 'var(--brand-primary)',
                                 }
                               : hasCustomSidebarText
-                              ? {color: theme.sidebarTextColor, opacity: 0.9}
+                              ? {color: theme.sidebarTextColor, opacity: 0.85}
                               : undefined
                           }
-                          className={`flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-xs font-medium transition-colors ${
+                          className={`flex items-center gap-2 px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors ${
                             sub.isActive
                               ? 'font-semibold'
                               : hasCustomSidebarText
                               ? 'hover:bg-black/5 dark:hover:bg-white/10'
-                              : 'text-black dark:text-white hover:bg-slate-100 dark:hover:bg-slate-800/70'
+                              : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/70'
                           }`}
                         >
                           <SubIcon className="w-3.5 h-3.5 shrink-0" />
                           <span className="truncate flex-1">{sub.label}</span>
                           {Boolean(sub.badge && sub.badge > 0) && (
-                            <span className="text-[11px] font-mono font-bold text-amber-600 dark:text-amber-400">
+                            <span className="text-[11px] font-mono font-bold text-[#F59E0B]">
+                              {sub.badge}
+                            </span>
+                          )}
+                        </Link>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            );
+          }
+
+          if (item.module === 'purchases') {
+            const isPurchasesRoute = location.pathname === '/purchases';
+            const purchasesSubItems = [
+              {
+                label: 'Recorded Purchases',
+                to: '/purchases?tab=recorded',
+                icon: ShoppingCart,
+                isActive: isPurchasesRoute && currentTabParam !== 'requests',
+                badge: 0,
+              },
+              {
+                label: 'Purchase Requests',
+                to: '/purchases?tab=requests',
+                icon: ClipboardList,
+                isActive: isPurchasesRoute && currentTabParam === 'requests',
+                badge: pendingPurchaseRequestsCount,
+              },
+            ];
+
+            return (
+              <div key={item.to} className="space-y-0.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!isPurchasesRoute) {
+                      navigate('/purchases?tab=recorded');
+                      setPurchasesOpen(true);
+                      setMobileNavOpen(false);
+                    } else {
+                      setPurchasesOpen((prev) => !prev);
+                    }
+                  }}
+                  style={
+                    isPurchasesRoute
+                      ? {
+                          backgroundColor: 'var(--brand-primary-soft)',
+                          color: 'var(--brand-primary)',
+                        }
+                      : hasCustomSidebarText
+                      ? {color: theme.sidebarTextColor}
+                      : undefined
+                  }
+                  className={`w-full flex items-center justify-between px-3 py-2 rounded-lg text-[13px] font-medium transition-colors whitespace-nowrap ${
+                    isPurchasesRoute
+                      ? 'font-semibold'
+                      : hasCustomSidebarText
+                      ? 'hover:bg-black/5 dark:hover:bg-white/10'
+                      : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800/70'
+                  }`}
+                >
+                  <span className="flex items-center gap-2.5 min-w-0">
+                    <Icon className="w-4 h-4 shrink-0" />
+                    <span className="truncate">{item.label}</span>
+                  </span>
+                  <span className="flex items-center gap-1.5 shrink-0">
+                    {pendingPurchaseRequestsCount > 0 && (
+                      <span className="text-xs font-mono font-semibold text-[#F59E0B]">
+                        {pendingPurchaseRequestsCount}
+                      </span>
+                    )}
+                    <ChevronDown
+                      className={`w-3.5 h-3.5 shrink-0 transition-transform ${
+                        purchasesOpen ? 'rotate-180' : ''
+                      }`}
+                    />
+                  </span>
+                </button>
+
+                {purchasesOpen && (
+                  <div className="pl-3.5 ml-3 border-l border-slate-200 dark:border-slate-700 space-y-0.5">
+                    {purchasesSubItems.map((sub) => {
+                      const SubIcon = sub.icon;
+                      return (
+                        <Link
+                          key={sub.to}
+                          to={sub.to}
+                          onClick={() => setMobileNavOpen(false)}
+                          style={
+                            sub.isActive
+                              ? {
+                                  backgroundColor: 'var(--brand-primary-soft)',
+                                  color: 'var(--brand-primary)',
+                                }
+                              : hasCustomSidebarText
+                              ? {color: theme.sidebarTextColor, opacity: 0.85}
+                              : undefined
+                          }
+                          className={`flex items-center gap-2 px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+                            sub.isActive
+                              ? 'font-semibold'
+                              : hasCustomSidebarText
+                              ? 'hover:bg-black/5 dark:hover:bg-white/10'
+                              : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/70'
+                          }`}
+                        >
+                          <SubIcon className="w-3.5 h-3.5 shrink-0" />
+                          <span className="truncate flex-1">{sub.label}</span>
+                          {sub.badge > 0 && (
+                            <span className="text-[11px] font-mono font-bold text-[#F59E0B]">
                               {sub.badge}
                             </span>
                           )}
@@ -813,20 +945,20 @@ export const AppLayout: React.FC = () => {
                   ? {color: theme.sidebarTextColor}
                   : undefined
               }
-              className={`flex items-center justify-between px-3 py-2.5 rounded-xl text-sm font-medium transition-colors whitespace-nowrap ${
+              className={`flex items-center justify-between px-3 py-2 rounded-lg text-[13px] font-medium transition-colors whitespace-nowrap ${
                 active
                   ? 'font-semibold'
                   : hasCustomSidebarText
                   ? 'hover:bg-black/5 dark:hover:bg-white/10'
-                  : 'text-black dark:text-white hover:bg-slate-100 dark:hover:bg-slate-800/70'
+                  : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800/70'
               }`}
             >
-              <span className="flex items-center gap-3 min-w-0">
+              <span className="flex items-center gap-2.5 min-w-0">
                 <Icon className="w-4 h-4 shrink-0" />
                 <span className="truncate">{item.label}</span>
               </span>
               {item.module === 'alerts' && unreadAlerts.length > 0 && (
-                <span className="text-xs font-mono font-semibold text-red-600 dark:text-red-400">
+                <span className="text-xs font-mono font-bold text-[#EF4444]">
                   {unreadAlerts.length}
                 </span>
               )}
@@ -836,14 +968,14 @@ export const AppLayout: React.FC = () => {
       </nav>
 
       {/* Bottom User Summary */}
-      <div className="p-3 border-t border-[var(--brand-primary)]/30 shrink-0">
+      <div className="p-2.5 border-t border-slate-200 dark:border-slate-800 shrink-0">
         <div
-          className={`px-2.5 py-2 rounded-xl border border-[var(--brand-primary)]/40 flex items-center gap-2.5 ${
-            hasCustomSidebarBg ? 'bg-black/5 dark:bg-white/10' : 'bg-white dark:bg-slate-800/60'
+          className={`px-2.5 py-2 rounded-[10px] border border-slate-200 dark:border-slate-800 flex items-center gap-2.5 ${
+            hasCustomSidebarBg ? 'bg-black/5 dark:bg-white/10' : 'bg-slate-50 dark:bg-slate-800/60'
           }`}
         >
           <div
-            className="w-8 h-8 rounded-lg flex items-center justify-center text-xs font-bold text-white shrink-0"
+            className="w-7 h-7 rounded-lg flex items-center justify-center text-[11px] font-bold text-white shrink-0"
             style={{backgroundColor: 'var(--brand-primary)'}}
           >
             {(user?.fullName || 'GM').slice(0, 2).toUpperCase()}
@@ -852,7 +984,7 @@ export const AppLayout: React.FC = () => {
             <p
               style={hasCustomSidebarText ? {color: theme.sidebarTextColor} : undefined}
               className={`text-xs font-semibold truncate ${
-                hasCustomSidebarText ? '' : 'text-black dark:text-white'
+                hasCustomSidebarText ? '' : 'text-slate-900 dark:text-white'
               }`}
             >
               {user?.fullName}
@@ -860,11 +992,11 @@ export const AppLayout: React.FC = () => {
             <p
               style={
                 hasCustomSidebarText
-                  ? {color: theme.sidebarTextColor, opacity: 0.85}
+                  ? {color: theme.sidebarTextColor, opacity: 0.8}
                   : undefined
               }
-              className={`text-[11px] truncate ${
-                hasCustomSidebarText ? '' : 'text-black dark:text-white'
+              className={`text-[10.5px] truncate ${
+                hasCustomSidebarText ? '' : 'text-slate-500 dark:text-slate-400'
               }`}
             >
               {user?.roleName} · {user?.branchName?.split(' - ')[0]}
@@ -876,9 +1008,9 @@ export const AppLayout: React.FC = () => {
   );
 
   return (
-    <div className="min-h-screen bg-white dark:bg-slate-950 text-black dark:text-white">
+    <div className="min-h-screen bg-[#F8FAFC] dark:bg-slate-950 text-slate-900 dark:text-slate-100">
       {/* Fixed Desktop Sidebar */}
-      <aside className="hidden lg:block fixed inset-y-0 left-0 w-64 z-30 no-print">
+      <aside className="hidden lg:block fixed inset-y-0 left-0 w-60 z-30 no-print">
         {sidebarContent}
       </aside>
 
@@ -889,36 +1021,43 @@ export const AppLayout: React.FC = () => {
             className="fixed inset-0 bg-slate-950/60"
             onClick={() => setMobileNavOpen(false)}
           />
-          <aside className="relative w-64 max-w-[80vw] h-full z-10">
+          <aside className="relative w-60 max-w-[80vw] h-full z-10">
             {sidebarContent}
           </aside>
         </div>
       )}
 
       {/* Main Content Shell */}
-      <div className="lg:pl-64 flex flex-col min-h-screen">
-        {/* Sticky Top Header */}
-        <header className="sticky top-0 z-20 h-16 bg-white/95 dark:bg-slate-900/95 backdrop-blur-sm border-b border-[var(--brand-primary)] px-4 sm:px-6 flex items-center justify-between gap-4 no-print">
-          <div className="flex items-center gap-3 min-w-0">
+      <div className="lg:pl-60 flex flex-col min-h-screen">
+        {/* Sticky Top Navigation */}
+        <header className="sticky top-0 z-20 h-14 bg-white/95 dark:bg-slate-900/95 backdrop-blur-sm border-b border-slate-200 dark:border-slate-800 px-4 sm:px-5 flex items-center justify-between gap-4 no-print">
+          <div className="flex items-center gap-2.5 min-w-0">
             <button
               type="button"
               onClick={() => setMobileNavOpen(true)}
-              className="lg:hidden p-2 rounded-lg border border-[var(--brand-primary)] text-black dark:text-white"
+              className="lg:hidden p-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200"
               aria-label="Open navigation menu"
             >
-              <Menu className="w-5 h-5" />
+              <Menu className="w-4 h-4" />
             </button>
-            <div className="hidden sm:block min-w-0">
-              <p className="text-xs font-medium text-black dark:text-white truncate">
-                Guansa Ma'ed / {currentNav?.label || 'Workspace'}
-              </p>
+            <div
+              className="hidden sm:flex items-center gap-1.5 text-xs min-w-0"
+              style={{color: 'var(--brand-heading)'}}
+            >
+              <span className="truncate font-semibold opacity-80">
+                {data?.config?.company?.name || "Guansa Ma'ed"}
+              </span>
+              <span className="opacity-60">/</span>
+              <span className="font-bold truncate">
+                {currentNav?.label || 'Workspace'}
+              </span>
             </div>
           </div>
 
           {/* Global Search Engine */}
           <div ref={searchBoxRef} className="relative flex-1 max-w-md">
             <div className="relative flex items-center">
-              <Search className="w-4 h-4 text-black dark:text-white absolute left-3 pointer-events-none" />
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 pointer-events-none" />
               <input
                 ref={searchInputRef}
                 type="text"
@@ -947,13 +1086,13 @@ export const AppLayout: React.FC = () => {
                   }
                 }}
                 placeholder="Search products, SKU, barcode, recipes, sales... (Ctrl+K)"
-                className="w-full pl-9 pr-8 py-2 text-xs sm:text-sm rounded-xl border border-[var(--brand-primary)] bg-white dark:bg-slate-800/80 text-black dark:text-white focus:outline-none focus:ring-2 focus:ring-[var(--brand-primary)]"
+                className="w-full pl-8 pr-8 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 text-slate-900 dark:text-white focus:bg-white dark:focus:bg-slate-900 focus:outline-none focus:border-[var(--brand-primary)] focus:ring-2 focus:ring-[var(--brand-primary)]/20"
               />
               {searchQuery && (
                 <button
                   type="button"
                   onClick={() => setSearchQuery('')}
-                  className="absolute right-2.5 text-black dark:text-white hover:opacity-75"
+                  className="absolute right-2.5 text-slate-400 hover:text-slate-700 dark:hover:text-white"
                   aria-label="Clear search"
                 >
                   <X className="w-3.5 h-3.5" />
@@ -962,11 +1101,11 @@ export const AppLayout: React.FC = () => {
             </div>
 
             {searchFocused && (searchQuery.trim() || searchHistory.length > 0) && (
-              <div className="absolute left-0 right-0 mt-2 rounded-xl border border-[var(--brand-primary)] bg-white dark:bg-slate-900 shadow-xl max-h-96 overflow-y-auto z-50">
+              <div className="absolute left-0 right-0 mt-1.5 rounded-[10px] border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-xl max-h-96 overflow-y-auto z-50">
                 {!searchQuery.trim() && searchHistory.length > 0 && (
                   <div className="p-2">
                     <div className="flex items-center justify-between px-2 py-1">
-                      <span className="text-[11px] font-medium text-black dark:text-white flex items-center gap-1">
+                      <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 flex items-center gap-1">
                         <History className="w-3 h-3" /> Recent Searches
                       </span>
                       <button
@@ -975,7 +1114,7 @@ export const AppLayout: React.FC = () => {
                           setSearchHistory([]);
                           localStorage.removeItem(SEARCH_HISTORY_KEY);
                         }}
-                        className="text-[11px] text-black dark:text-white hover:underline"
+                        className="text-[11px] text-slate-500 hover:underline"
                       >
                         Clear
                       </button>
@@ -985,9 +1124,9 @@ export const AppLayout: React.FC = () => {
                         key={term}
                         type="button"
                         onClick={() => setSearchQuery(term)}
-                        className="w-full text-left px-3 py-1.5 text-xs rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2 text-black dark:text-white"
+                        className="w-full text-left px-3 py-1.5 text-xs rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2 text-slate-800 dark:text-slate-200"
                       >
-                        <Clock className="w-3 h-3 text-black dark:text-white" />
+                        <Clock className="w-3 h-3 text-slate-400" />
                         {term}
                       </button>
                     ))}
@@ -995,13 +1134,13 @@ export const AppLayout: React.FC = () => {
                 )}
 
                 {searchQuery.trim() && searchResults.length === 0 && (
-                  <div className="p-4 text-center text-xs text-black dark:text-white">
+                  <div className="p-4 text-center text-xs text-slate-500 dark:text-slate-400">
                     No matching records for "{searchQuery}".
                   </div>
                 )}
 
                 {searchResults.length > 0 && (
-                  <div className="p-1.5 divide-y divide-[var(--brand-primary)]/20">
+                  <div className="p-1.5 divide-y divide-slate-100 dark:divide-slate-800">
                     {searchResults.map((res) => (
                       <button
                         key={`${res.entityType}-${res.id}`}
@@ -1016,11 +1155,11 @@ export const AppLayout: React.FC = () => {
                           >
                             {res.title}
                           </p>
-                          <p className="text-[11px] text-black dark:text-white truncate">
+                          <p className="text-[11px] text-slate-600 dark:text-slate-300 truncate">
                             {res.subtitle}
                           </p>
                         </div>
-                        <span className="text-[11px] font-medium text-black dark:text-white shrink-0">
+                        <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 shrink-0">
                           {res.entityType}
                         </span>
                       </button>
@@ -1033,7 +1172,6 @@ export const AppLayout: React.FC = () => {
 
           {/* Right Action Controls */}
           <div className="flex items-center gap-2 shrink-0">
-            {/* System User Guide (Word & PDF) */}
             <div className="relative">
               <button
                 type="button"
@@ -1042,7 +1180,7 @@ export const AppLayout: React.FC = () => {
                   setNotifOpen(false);
                   setProfileOpen(false);
                 }}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[var(--brand-primary)] bg-white dark:bg-slate-900 text-xs font-semibold text-black dark:text-white hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:border-[var(--brand-primary)] whitespace-nowrap"
                 title="Download System User Manual (Word & PDF)"
               >
                 <BookOpen
@@ -1053,23 +1191,23 @@ export const AppLayout: React.FC = () => {
               </button>
 
               {guideOpen && (
-                <div className="absolute right-0 mt-2 w-64 rounded-xl border border-[var(--brand-primary)] bg-white dark:bg-slate-900 shadow-xl z-50 p-2">
-                  <div className="px-2.5 py-1.5 border-b border-[var(--brand-primary)]/30 mb-1">
+                <div className="absolute right-0 mt-1.5 w-64 rounded-[10px] border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-xl z-50 p-2">
+                  <div className="px-2.5 py-1.5 border-b border-slate-200 dark:border-slate-800 mb-1">
                     <p
                       className="text-xs font-bold"
                       style={{color: 'var(--brand-primary)'}}
                     >
                       System User Manual
                     </p>
-                    <p className="text-[11px] text-black dark:text-white">
-                      All 15 modules with sample screenshots
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Complete ERP reference & workflow guide
                     </p>
                   </div>
                   <a
                     href="/docs/Guansa-Maed-User-Manual.docx"
                     download="Guansa-Maed-User-Manual.docx"
                     onClick={() => setGuideOpen(false)}
-                    className="w-full flex items-center gap-2 px-2.5 py-2 text-xs font-medium rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-black dark:text-white"
+                    className="w-full flex items-center gap-2 px-2.5 py-2 text-xs font-medium rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100"
                   >
                     <FileText
                       className="w-3.5 h-3.5 shrink-0"
@@ -1081,7 +1219,7 @@ export const AppLayout: React.FC = () => {
                     href="/docs/Guansa-Maed-User-Manual.pdf"
                     download="Guansa-Maed-User-Manual.pdf"
                     onClick={() => setGuideOpen(false)}
-                    className="w-full flex items-center gap-2 px-2.5 py-2 text-xs font-medium rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-black dark:text-white"
+                    className="w-full flex items-center gap-2 px-2.5 py-2 text-xs font-medium rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100"
                   >
                     <FileText
                       className="w-3.5 h-3.5 shrink-0"
@@ -1121,21 +1259,21 @@ export const AppLayout: React.FC = () => {
                   setProfileOpen(false);
                   setGuideOpen(false);
                 }}
-                className="relative p-2 rounded-lg border border-[var(--brand-primary)] bg-white dark:bg-slate-900 text-black dark:text-white hover:bg-slate-50 dark:hover:bg-slate-800"
+                className="relative p-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:border-[var(--brand-primary)]"
                 aria-label="Notifications"
               >
                 <Bell className="w-4 h-4" />
                 {unreadAlerts.length > 0 && (
-                  <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-red-600 text-[10px] font-mono font-bold text-white flex items-center justify-center">
+                  <span className="absolute -top-1.5 -right-1.5 min-w-[16px] h-4 px-1 rounded-full bg-[#EF4444] text-[10px] font-mono font-bold text-white flex items-center justify-center">
                     {unreadAlerts.length > 9 ? '9+' : unreadAlerts.length}
                   </span>
                 )}
               </button>
 
               {notifOpen && (
-                <div className="absolute right-0 mt-2 w-80 rounded-xl border border-[var(--brand-primary)] bg-white dark:bg-slate-900 shadow-xl z-50 overflow-hidden">
-                  <div className="px-4 py-3 border-b border-[var(--brand-primary)]/30 flex items-center justify-between">
-                    <span className="text-xs font-semibold" style={{color: 'var(--brand-primary)'}}>
+                <div className="absolute right-0 mt-1.5 w-80 rounded-[10px] border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-xl z-50 overflow-hidden">
+                  <div className="px-4 py-2.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+                    <span className="text-xs font-semibold text-slate-900 dark:text-white">
                       Alerts ({unreadAlerts.length} unread)
                     </span>
                     <button
@@ -1147,7 +1285,7 @@ export const AppLayout: React.FC = () => {
                       Mark all read
                     </button>
                   </div>
-                  <div className="max-h-72 overflow-y-auto divide-y divide-[var(--brand-primary)]/20">
+                  <div className="max-h-72 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
                     {visibleAlerts.slice(0, 6).map((a) => (
                       <div
                         key={a.id}
@@ -1155,16 +1293,16 @@ export const AppLayout: React.FC = () => {
                           a.isRead ? 'opacity-60' : 'bg-white dark:bg-slate-900'
                         }`}
                       >
-                        <p className="font-semibold" style={{color: 'var(--brand-primary)'}}>
+                        <p className="font-semibold text-slate-900 dark:text-white">
                           {a.title}
                         </p>
-                        <p className="text-black dark:text-white mt-0.5">
+                        <p className="text-slate-600 dark:text-slate-300 mt-0.5">
                           {a.message}
                         </p>
                       </div>
                     ))}
                     {visibleAlerts.length === 0 && (
-                      <div className="p-4 text-center text-xs text-black dark:text-white">
+                      <div className="p-4 text-center text-xs text-slate-500 dark:text-slate-400">
                         No alerts at this time.
                       </div>
                     )}
@@ -1172,7 +1310,7 @@ export const AppLayout: React.FC = () => {
                   <Link
                     to="/alerts"
                     onClick={() => setNotifOpen(false)}
-                    className="block text-center py-2.5 text-xs font-medium border-t border-[var(--brand-primary)]/30 hover:bg-slate-50 dark:hover:bg-slate-800"
+                    className="block text-center py-2.5 text-xs font-medium border-t border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800"
                     style={{color: 'var(--brand-primary)'}}
                   >
                     View all alerts
@@ -1185,12 +1323,12 @@ export const AppLayout: React.FC = () => {
             <button
               type="button"
               onClick={toggleMode}
-              className="p-2 rounded-lg border border-[var(--brand-primary)] bg-white dark:bg-slate-900 text-black dark:text-white hover:bg-slate-50 dark:hover:bg-slate-800"
+              className="p-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:border-[var(--brand-primary)]"
               aria-label="Toggle light or dark mode"
               title={`Switch to ${theme.mode === 'dark' ? 'light' : 'dark'} mode`}
             >
               {theme.mode === 'dark' ? (
-                <Sun className="w-4 h-4 text-amber-400" />
+                <Sun className="w-4 h-4 text-[#F59E0B]" />
               ) : (
                 <Moon className="w-4 h-4" />
               )}
@@ -1205,7 +1343,7 @@ export const AppLayout: React.FC = () => {
                   setNotifOpen(false);
                   setGuideOpen(false);
                 }}
-                className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg border border-[var(--brand-primary)] bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800"
+                className="flex items-center gap-2 px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:border-[var(--brand-primary)]"
               >
                 <span
                   className="w-6 h-6 rounded-md text-[11px] font-bold text-white flex items-center justify-center"
@@ -1213,18 +1351,18 @@ export const AppLayout: React.FC = () => {
                 >
                   {(user?.fullName || 'U').slice(0, 2).toUpperCase()}
                 </span>
-                <span className="hidden md:inline text-xs font-medium text-black dark:text-white whitespace-nowrap">
+                <span className="hidden md:inline text-xs font-medium text-slate-800 dark:text-slate-100 whitespace-nowrap">
                   {user?.username}
                 </span>
               </button>
 
               {profileOpen && (
-                <div className="absolute right-0 mt-2 w-56 rounded-xl border border-[var(--brand-primary)] bg-white dark:bg-slate-900 shadow-xl z-50 p-1.5">
-                  <div className="px-3 py-2 border-b border-[var(--brand-primary)]/30">
-                    <p className="text-xs font-semibold truncate" style={{color: 'var(--brand-primary)'}}>
+                <div className="absolute right-0 mt-1.5 w-56 rounded-[10px] border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-xl z-50 p-1.5">
+                  <div className="px-3 py-2 border-b border-slate-200 dark:border-slate-800">
+                    <p className="text-xs font-semibold truncate text-slate-900 dark:text-white">
                       {user?.fullName}
                     </p>
-                    <p className="text-[11px] text-black dark:text-white truncate">
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
                       {user?.email}
                     </p>
                   </div>
@@ -1234,7 +1372,7 @@ export const AppLayout: React.FC = () => {
                       setProfileOpen(false);
                       setPwModalOpen(true);
                     }}
-                    className="w-full text-left px-3 py-2 text-xs rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2 text-black dark:text-white mt-1"
+                    className="w-full text-left px-3 py-2 text-xs rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2 text-slate-800 dark:text-slate-100 mt-1"
                   >
                     <KeyRound className="w-3.5 h-3.5" />
                     Change Password
@@ -1245,7 +1383,7 @@ export const AppLayout: React.FC = () => {
                       setProfileOpen(false);
                       void logout();
                     }}
-                    className="w-full text-left px-3 py-2 text-xs rounded-lg hover:bg-red-50 dark:hover:bg-red-950/40 flex items-center gap-2 text-red-600 dark:text-red-400"
+                    className="w-full text-left px-3 py-2 text-xs rounded-lg hover:bg-red-50 dark:hover:bg-red-950/40 flex items-center gap-2 text-[#EF4444]"
                   >
                     <LogOut className="w-3.5 h-3.5" />
                     Sign Out
@@ -1256,13 +1394,13 @@ export const AppLayout: React.FC = () => {
           </div>
         </header>
 
-        {/* Page Content */}
-        <main className="flex-1 p-4 sm:p-6 max-w-[1600px] w-full mx-auto">
+        {/* Maximum Content Width Workspace */}
+        <main className="flex-1 p-4 sm:p-5 w-full max-w-[1800px] mx-auto">
           <Outlet />
         </main>
       </div>
 
-      {/* Self Password Change / First-Login Mandatory Password Change Modal */}
+      {/* Password Change Modal */}
       <Modal
         open={pwModalOpen}
         onClose={() => {
@@ -1283,7 +1421,7 @@ export const AppLayout: React.FC = () => {
         <form id="change-password-form" onSubmit={handlePasswordChange} className="space-y-4">
           {!user?.mustChangePassword && (
             <div>
-              <label className="block text-xs font-medium text-black dark:text-white mb-1">
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
                 Old Password
               </label>
               <input
@@ -1291,12 +1429,12 @@ export const AppLayout: React.FC = () => {
                 required
                 value={oldPassword}
                 onChange={(e) => setOldPassword(e.target.value)}
-                className="w-full px-3 py-2 text-sm rounded-lg border border-[var(--brand-primary)] bg-white dark:bg-slate-800"
+                className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 focus:outline-none focus:border-[var(--brand-primary)]"
               />
             </div>
           )}
           <div>
-            <label className="block text-xs font-medium text-black dark:text-white mb-1">
+            <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
               New Password
             </label>
             <input
@@ -1304,11 +1442,11 @@ export const AppLayout: React.FC = () => {
               required
               value={newPassword}
               onChange={(e) => setNewPassword(e.target.value)}
-              className="w-full px-3 py-2 text-sm rounded-lg border border-[var(--brand-primary)] bg-white dark:bg-slate-800"
+              className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 focus:outline-none focus:border-[var(--brand-primary)]"
             />
           </div>
           <div>
-            <label className="block text-xs font-medium text-black dark:text-white mb-1">
+            <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
               Confirm Password
             </label>
             <input
@@ -1316,10 +1454,10 @@ export const AppLayout: React.FC = () => {
               required
               value={confirmPassword}
               onChange={(e) => setConfirmPassword(e.target.value)}
-              className="w-full px-3 py-2 text-sm rounded-lg border border-[var(--brand-primary)] bg-white dark:bg-slate-800"
+              className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 focus:outline-none focus:border-[var(--brand-primary)]"
             />
           </div>
-          <p className="text-[11px] text-black dark:text-white">
+          <p className="text-[11px] text-slate-500 dark:text-slate-400">
             Policy: Min {data?.config?.security?.passwordPolicy?.minLength || 8} chars, uppercase, number, and special character.
           </p>
           <div className="flex justify-end gap-2 pt-2">
@@ -1327,7 +1465,7 @@ export const AppLayout: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setPwModalOpen(false)}
-                className="px-4 py-2 text-sm rounded-lg border border-[var(--brand-primary)] text-black dark:text-white"
+                className="px-4 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200"
               >
                 Cancel
               </button>

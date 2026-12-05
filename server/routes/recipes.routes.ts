@@ -8,6 +8,8 @@ import {addAuditLog, getDb, persist, uid} from '../db/store.ts';
 import {
   type AuthedRequest,
   assertBranchAccess,
+  getUserAllowedBranchIds,
+  hasAllBranchAccess,
   parseClientMeta,
   requireAuth,
   requirePermission,
@@ -15,6 +17,22 @@ import {
 import {produceRecipeBatch} from '../services/requisitionService.ts';
 
 export const recipesRouter = Router();
+
+recipesRouter.get('/recipes/productions', requireAuth, requirePermission('recipes', 'view'), (req: AuthedRequest, res) => {
+  const db = getDb();
+  const actor = req.authUser!;
+  const allBranchesAllowed = hasAllBranchAccess(actor, db);
+  const allowedSet = new Set(getUserAllowedBranchIds(actor, db));
+  const filterOverride = req.query.manualOverride;
+
+  const list = (db.recipeProductions || []).filter((rp) => {
+    if (!allBranchesAllowed && !allowedSet.has(rp.branchId)) return false;
+    if (filterOverride === 'true' && !rp.manualOverride) return false;
+    if (filterOverride === 'false' && rp.manualOverride) return false;
+    return true;
+  });
+  res.json({productions: list});
+});
 
 function canPrepareRecipe(req: AuthedRequest): boolean {
   const perms = req.authPermissions;
@@ -170,17 +188,6 @@ recipesRouter.post('/recipes', requireAuth, requirePermission('recipes', 'create
   };
   db.recipes.unshift(recipe);
 
-  addAuditLog({
-    eventName: 'Recipe Created',
-    description: `Configured recipe & product "${recipe.name}" (Category: ${fallbackProductCategory?.name || targetProduct.categoryId}, SKU: ${targetProduct.sku}, Yield: ${recipe.outputYieldQty} ${recipe.outputUnit}, Ingredient Cost: ${unitCost.toFixed(2)} ETB/${recipe.outputUnit}, Selling Price: ${resolvedSellingPrice.toFixed(2)} ETB — ${formatProfitLossLabel(resolvedSellingPrice, unitCost)}, Branches: ${scopeLabel}).`,
-    actorId: req.authUser!.id,
-    actorName: req.authUser!.fullName,
-    action: 'Recipe Created',
-    impactedEntity: recipe.name,
-    module: 'Recipes',
-    ...parseClientMeta(req),
-  });
-
   let initialProduction: ReturnType<typeof produceRecipeBatch> | undefined;
   const initCount = Number(initialBatches || 0);
   if (initCount > 0) {
@@ -221,16 +228,6 @@ recipesRouter.post('/recipes', requireAuth, requirePermission('recipes', 'create
         actorId: req.authUser!.id,
         actorName: req.authUser!.fullName,
       });
-      addAuditLog({
-        eventName: 'Recipe Production Executed',
-        description: `Prepared ${initialProduction.producedUnits} ${recipe.outputUnit} of "${initialProduction.finishedProduct.name}" via "${recipe.name}" (${initialProduction.reference}).`,
-        actorId: req.authUser!.id,
-        actorName: req.authUser!.fullName,
-        action: 'Recipe Production Executed',
-        impactedEntity: recipe.name,
-        module: 'Recipes',
-        ...parseClientMeta(req),
-      });
     } catch (err: any) {
       db.recipes = db.recipes.filter((r) => r.id !== recipe.id);
       if (autoCreatedProductId) {
@@ -239,6 +236,30 @@ recipesRouter.post('/recipes', requireAuth, requirePermission('recipes', 'create
       res.status(400).json({error: err.message});
       return;
     }
+  }
+
+  addAuditLog({
+    eventName: 'Recipe Created',
+    description: `Configured recipe & product "${recipe.name}" (Category: ${fallbackProductCategory?.name || targetProduct.categoryId}, SKU: ${targetProduct.sku}, Yield: ${recipe.outputYieldQty} ${recipe.outputUnit}, Ingredient Cost: ${unitCost.toFixed(2)} ETB/${recipe.outputUnit}, Selling Price: ${resolvedSellingPrice.toFixed(2)} ETB — ${formatProfitLossLabel(resolvedSellingPrice, unitCost)}, Branches: ${scopeLabel}).`,
+    actorId: req.authUser!.id,
+    actorName: req.authUser!.fullName,
+    action: 'Recipe Created',
+    impactedEntity: recipe.name,
+    module: 'Recipes',
+    ...parseClientMeta(req),
+  });
+
+  if (initialProduction) {
+    addAuditLog({
+      eventName: 'Recipe Production Executed',
+      description: `Prepared ${initialProduction.producedUnits} ${recipe.outputUnit} of "${initialProduction.finishedProduct.name}" via "${recipe.name}" (${initialProduction.reference}).`,
+      actorId: req.authUser!.id,
+      actorName: req.authUser!.fullName,
+      action: 'Recipe Production Executed',
+      impactedEntity: recipe.name,
+      module: 'Recipes',
+      ...parseClientMeta(req),
+    });
   }
 
   persist();
@@ -414,11 +435,15 @@ recipesRouter.post('/recipes/:id/produce', requireAuth, (req: AuthedRequest, res
     });
     const branchName = db.branches.find((b) => b.id === targetBranch)?.name || targetBranch;
     addAuditLog({
-      eventName: 'Recipe Production Executed',
-      description: `Prepared ${result.producedUnits} ${recipe.outputUnit} of "${result.finishedProduct.name}" at "${branchName}" via "${recipe.name}" (${result.reference}). Reduced raw materials & updated Products stock to ${result.finishedProduct.branchStockAfter} ${result.finishedProduct.unit}.`,
+      eventName: result.productionRecord.manualOverride
+        ? 'Recipe Production Executed (Manual Override)'
+        : 'Recipe Production Executed',
+      description: `Prepared ${result.producedUnits} ${recipe.outputUnit} of "${result.finishedProduct.name}" at "${branchName}" via "${recipe.name}" (${result.reference})${result.productionRecord.manualOverride ? ' using Manual Override from Available Raw Material without deducting Store stock' : ''}. Updated Products stock to ${result.finishedProduct.branchStockAfter} ${result.finishedProduct.unit}.`,
       actorId: req.authUser!.id,
       actorName: req.authUser!.fullName,
-      action: 'Recipe Production Executed',
+      action: result.productionRecord.manualOverride
+        ? 'Recipe Production (Manual Override)'
+        : 'Recipe Production Executed',
       impactedEntity: recipe.name,
       module: 'Recipes',
       ...parseClientMeta(req),

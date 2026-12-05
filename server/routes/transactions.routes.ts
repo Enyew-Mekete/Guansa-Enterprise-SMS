@@ -10,6 +10,7 @@ import {
 import {
   confirmPurchaseReceipt,
   createPurchaseRecord,
+  processSaleReturn,
   processSaleTransaction,
   rejectPurchaseRecord,
   softDeletePurchaseRecord,
@@ -33,6 +34,8 @@ transactionsRouter.post('/purchases', requireAuth, requirePermission('purchases'
     purchaseDate,
     asDraft,
     grnNumber,
+    purchaseRequestId,
+    purchaseRequestOrderedBy,
     attachmentName,
     attachmentDataUrl,
   } = req.body;
@@ -51,6 +54,8 @@ transactionsRouter.post('/purchases', requireAuth, requirePermission('purchases'
       notes: String(notes || ''),
       purchaseDate: purchaseDate ? String(purchaseDate) : undefined,
       asDraft: Boolean(asDraft),
+      purchaseRequestId: purchaseRequestId ? String(purchaseRequestId) : undefined,
+      purchaseRequestOrderedBy: purchaseRequestOrderedBy ? String(purchaseRequestOrderedBy) : undefined,
       attachmentName,
       attachmentDataUrl,
       actorId: req.authUser!.id,
@@ -62,7 +67,7 @@ transactionsRouter.post('/purchases', requireAuth, requirePermission('purchases'
       .join(', ');
     addAuditLog({
       eventName: purchase.status === 'DRAFT' ? 'Purchase Saved as Draft' : 'Purchase Submitted for Verification',
-      description: `${purchase.status === 'DRAFT' ? 'Saved draft purchase' : 'Submitted purchase'} ${purchase.grnNumber} from "${purchase.supplierName}" (${branchName}, ${purchase.totalAmount.toLocaleString()} ETB): ${matSummary}. Status: ${purchase.status} — awaiting Inventory verification before stock update.`,
+      description: `${purchase.status === 'DRAFT' ? 'Saved draft purchase' : 'Submitted purchase'} ${purchase.grnNumber} from "${purchase.supplierName}" (${branchName}, ${purchase.totalAmount.toLocaleString()} ETB): ${matSummary}${purchase.purchaseRequestCode ? ` [Ref: ${purchase.purchaseRequestCode}${purchase.purchaseRequestOrderedBy ? ` by ${purchase.purchaseRequestOrderedBy}` : ''}]` : ''}. Status: ${purchase.status} — awaiting Inventory verification before stock update.`,
       actorId: req.authUser!.id,
       actorName: req.authUser!.fullName,
       action: purchase.status === 'DRAFT' ? 'Purchase Drafted' : 'Purchase Pending Verification',
@@ -562,5 +567,49 @@ transactionsRouter.delete('/sales/:id', requireAuth, requirePermission('sales', 
   } catch (err: any) {
     const status = err.message === 'Sale not found' ? 404 : 400;
     res.status(status).json({error: err.message});
+  }
+});
+
+transactionsRouter.post('/sales/:id/return', requireAuth, (req: AuthedRequest, res) => {
+  const perms = req.authPermissions!;
+  if (!perms.modules.sales?.create && !perms.modules.sales?.update) {
+    res.status(403).json({error: 'Permission denied: sales privilege required to process returns'});
+    return;
+  }
+  const existingSale = getDb().sales.find((s) => s.id === req.params.id && !s.deletedAt);
+  if (!existingSale) {
+    res.status(404).json({error: 'Sale not found'});
+    return;
+  }
+  if (!assertBranchAccess(req, res, existingSale.branchId)) return;
+
+  const {items, reason} = req.body as {
+    items?: Array<{productId: string; quantity: number}>;
+    reason?: string;
+  };
+  try {
+    const {sale, returnRecord} = processSaleReturn({
+      saleId: req.params.id,
+      items: items || [],
+      reason,
+      actorId: req.authUser!.id,
+      actorName: req.authUser!.fullName,
+    });
+    const returnedSummary = returnRecord.items
+      .map((it) => `${it.quantity} × ${it.productName || it.productId}`)
+      .join(', ');
+    addAuditLog({
+      eventName: 'Sale Items Returned',
+      description: `Processed Sale Return ${returnRecord.returnCode} for ${sale.invoiceNumber} (${returnedSummary}; Refund: ${returnRecord.refundAmount.toLocaleString()} ETB). Reason: ${returnRecord.reason}`,
+      actorId: req.authUser!.id,
+      actorName: req.authUser!.fullName,
+      action: 'Sale Return Processed',
+      impactedEntity: sale.invoiceNumber,
+      module: 'Sales',
+      ...parseClientMeta(req),
+    });
+    res.json({sale, returnRecord});
+  } catch (err: any) {
+    res.status(400).json({error: err.message});
   }
 });

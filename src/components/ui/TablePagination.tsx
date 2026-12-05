@@ -1,12 +1,12 @@
 import React, {useCallback, useEffect, useMemo, useState} from 'react';
 import {ChevronLeft, ChevronRight} from 'lucide-react';
 
-export type PageSizeOption = '5' | '10' | '50' | '100' | 'ALL';
+export type PageSizeOption = '5' | '10' | '25' | '50' | '100' | 'ALL';
 
-const PAGE_SIZE_STORAGE_KEY = 'gm_table_page_size';
+const PAGE_SIZE_STORAGE_KEY = 'gm_table_page_size_v2';
 const PAGE_SIZE_EVENT = 'gm-page-size-changed';
 
-const VALID_PAGE_SIZES: PageSizeOption[] = ['5', '10', '50', '100', 'ALL'];
+const VALID_PAGE_SIZES: PageSizeOption[] = ['5', '10', '25', '50', '100', 'ALL'];
 
 function readStoredPageSize(fallback: PageSizeOption): PageSizeOption {
   try {
@@ -34,7 +34,7 @@ export interface TablePaginationState<T> {
 
 export function useTablePagination<T>(
   items: T[],
-  defaultSize: PageSizeOption = '10'
+  defaultSize: PageSizeOption = '5'
 ): TablePaginationState<T> {
   const [pageSize, setPageSizeState] = useState<PageSizeOption>(() =>
     readStoredPageSize(defaultSize)
@@ -153,78 +153,81 @@ export const TablePaginationBar: React.FC<TablePaginationBarProps> = ({
 
   return (
     <div
-      className={`flex flex-wrap items-center justify-end gap-3 text-xs text-black dark:text-white ${className}`}
+      className={`flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 text-xs text-slate-600 dark:text-slate-300 bg-slate-50/70 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-800 rounded-[10px] ${className}`}
     >
-      <span className="font-mono tabular-nums text-black dark:text-white">
-        Showing <strong>{startRecord}</strong>-<strong>{endRecord}</strong> of{' '}
+      <span className="font-mono tabular-nums text-slate-700 dark:text-slate-200">
+        Showing <strong>{startRecord}</strong>–<strong>{endRecord}</strong> of{' '}
         <strong>{totalItems}</strong> {totalItems === 1 ? 'record' : 'records'}
       </span>
 
-      <label className="inline-flex items-center gap-1.5 font-medium text-black dark:text-white">
-        <span>Page Size:</span>
-        <select
-          aria-label="Rows per page"
-          value={pageSize}
-          onChange={(e) => onPageSizeChange(e.target.value as PageSizeOption)}
-          className="px-2.5 py-1.5 text-xs font-semibold font-mono rounded-lg border border-[var(--brand-primary)] bg-white dark:bg-slate-800 text-black dark:text-white focus:outline-none focus:ring-2 focus:ring-[var(--brand-primary)]/30"
-        >
-          <option value="5">5</option>
-          <option value="10">10</option>
-          <option value="50">50</option>
-          <option value="100">100</option>
-          <option value="ALL">All</option>
-        </select>
-      </label>
-
-      {pageSize !== 'ALL' && totalPages > 1 && (
-        <div className="inline-flex items-center gap-1">
-          <button
-            type="button"
-            disabled={currentPage <= 1}
-            onClick={() => onPageChange(currentPage - 1)}
-            aria-label="Previous page"
-            className="p-1.5 rounded-lg border border-[var(--brand-primary)] bg-white dark:bg-slate-800 text-black dark:text-white disabled:opacity-40 hover:bg-[#0787F5]/10"
+      <div className="flex flex-wrap items-center gap-3">
+        <label className="inline-flex items-center gap-1.5 font-medium text-slate-700 dark:text-slate-200">
+          <span>Rows:</span>
+          <select
+            aria-label="Rows per page"
+            value={pageSize}
+            onChange={(e) => onPageSizeChange(e.target.value as PageSizeOption)}
+            className="px-2.5 py-1 text-xs font-semibold font-mono rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[var(--brand-primary)]/30 focus:border-[var(--brand-primary)]"
           >
-            <ChevronLeft className="w-3.5 h-3.5" />
-          </button>
+            <option value="5">5</option>
+            <option value="10">10</option>
+            <option value="25">25</option>
+            <option value="50">50</option>
+            <option value="100">100</option>
+            <option value="ALL">All</option>
+          </select>
+        </label>
 
-          {pageNumbers.map((num, idx) =>
-            num === 'ellipsis' ? (
-              <span key={`ell-${idx}`} className="px-1.5 text-black dark:text-white">
-                …
-              </span>
-            ) : (
-              <button
-                key={num}
-                type="button"
-                onClick={() => onPageChange(num)}
-                style={
-                  num === currentPage
-                    ? {backgroundColor: 'var(--brand-btn)'}
-                    : undefined
-                }
-                className={`min-w-[28px] h-7 px-2 rounded-lg text-xs font-mono font-semibold border border-[var(--brand-primary)] transition ${
-                  num === currentPage
-                    ? 'text-white'
-                    : 'bg-white dark:bg-slate-800 text-black dark:text-white hover:bg-[#0787F5]/10'
-                }`}
-              >
-                {num}
-              </button>
-            )
-          )}
+        {pageSize !== 'ALL' && totalPages > 1 && (
+          <div className="inline-flex items-center gap-1">
+            <button
+              type="button"
+              disabled={currentPage <= 1}
+              onClick={() => onPageChange(currentPage - 1)}
+              aria-label="Previous page"
+              className="p-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 disabled:opacity-40 hover:border-[var(--brand-primary)] hover:text-[var(--brand-primary)]"
+            >
+              <ChevronLeft className="w-3.5 h-3.5" />
+            </button>
 
-          <button
-            type="button"
-            disabled={currentPage >= totalPages}
-            onClick={() => onPageChange(currentPage + 1)}
-            aria-label="Next page"
-            className="p-1.5 rounded-lg border border-[var(--brand-primary)] bg-white dark:bg-slate-800 text-black dark:text-white disabled:opacity-40 hover:bg-[#0787F5]/10"
-          >
-            <ChevronRight className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      )}
+            {pageNumbers.map((num, idx) =>
+              num === 'ellipsis' ? (
+                <span key={`ell-${idx}`} className="px-1.5 text-slate-500 dark:text-slate-400">
+                  …
+                </span>
+              ) : (
+                <button
+                  key={num}
+                  type="button"
+                  onClick={() => onPageChange(num)}
+                  style={
+                    num === currentPage
+                      ? {backgroundColor: 'var(--brand-btn)', borderColor: 'var(--brand-btn)'}
+                      : undefined
+                  }
+                  className={`min-w-[28px] h-7 px-2 rounded-lg text-xs font-mono font-semibold border transition ${
+                    num === currentPage
+                      ? 'text-white'
+                      : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:border-[var(--brand-primary)]'
+                  }`}
+                >
+                  {num}
+                </button>
+              )
+            )}
+
+            <button
+              type="button"
+              disabled={currentPage >= totalPages}
+              onClick={() => onPageChange(currentPage + 1)}
+              aria-label="Next page"
+              className="p-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 disabled:opacity-40 hover:border-[var(--brand-primary)] hover:text-[var(--brand-primary)]"
+            >
+              <ChevronRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+      </div>
     </div>
   );
 };

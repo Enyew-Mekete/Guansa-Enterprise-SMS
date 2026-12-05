@@ -1,6 +1,23 @@
 import React, {useCallback, useEffect, useMemo, useState} from 'react';
 import {useSearchParams} from 'react-router-dom';
-import {BarChart3} from 'lucide-react';
+import {
+  Activity,
+  BarChart3,
+  Boxes,
+  CheckCircle2,
+  ChefHat,
+  DollarSign,
+  FileSpreadsheet,
+  GitCompareArrows,
+  Landmark,
+  Percent,
+  Receipt,
+  Search,
+  ShoppingBag,
+  TrendingDown,
+  TrendingUp,
+  Users,
+} from 'lucide-react';
 import {useAuth} from '../context/AuthContext.tsx';
 import {TrendBarChart} from '../components/charts/ThemeCharts.tsx';
 import {
@@ -9,6 +26,14 @@ import {
   matchesAuditLogBranchScope,
   useBranchFilter,
 } from '../components/ui/BranchFilterSelect.tsx';
+import {
+  ErpEmptyState,
+  ErpKpiCard,
+  ErpPageHeader,
+  ErpSectionHeader,
+  SortableTh,
+  useSortableData,
+} from '../components/ui/ErpPrimitives.tsx';
 import {ExportToolbar} from '../components/ui/ExportToolbar.tsx';
 import {
   TablePaginationBar,
@@ -41,6 +66,7 @@ export const ReportsPage: React.FC = () => {
   const [categoryFilter, setCategoryFilter] = useState('ALL');
   const [productFilter, setProductFilter] = useState('ALL');
   const [userFilter, setUserFilter] = useState('ALL');
+  const [tableSearch, setTableSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState(() => {
     const s = searchParams.get('status');
     return s === 'LOSS' || s === 'NORMAL' || s === 'MORE' || s === 'ACTIVE' || s === 'CLOSED'
@@ -664,53 +690,201 @@ export const ReportsPage: React.FC = () => {
     filteredAudit,
   ]);
 
-  const pagination = useTablePagination(rows);
+  const searchedRows = useMemo(() => {
+    const q = tableSearch.trim().toLowerCase();
+    if (!q) return rows;
+    return rows.filter((r) =>
+      columns.some((c) =>
+        String((r as Record<string, unknown>)[c.key] ?? '')
+          .toLowerCase()
+          .includes(q)
+      )
+    );
+  }, [rows, columns, tableSearch]);
+
+  const sortAccessors = useMemo(() => {
+    const acc: Record<string, (row: Record<string, unknown>) => string | number> = {};
+    for (const c of columns) {
+      acc[c.key] = (row) => {
+        const val = row[c.key];
+        if (typeof val === 'number') return val;
+        return String(val ?? '');
+      };
+    }
+    return acc;
+  }, [columns]);
+
+  const {sortedItems, sort, toggleSort} = useSortableData(searchedRows, sortAccessors);
+  const pagination = useTablePagination(sortedItems);
+
+  const reportCategoryCards: Array<{
+    id: ReportType;
+    title: string;
+    subtitle: string;
+    metric: string;
+    icon: React.ComponentType<{className?: string}>;
+    toneBg: string;
+    toneText: string;
+  }> = [
+    {
+      id: 'inventory',
+      title: 'Inventory Reports',
+      subtitle: 'Stock valuation, reorder & raw material levels',
+      metric: `${filteredInventory.length} items`,
+      icon: Boxes,
+      toneBg: 'bg-blue-50 dark:bg-blue-950/60',
+      toneText: 'text-[#2563EB] dark:text-blue-400',
+    },
+    {
+      id: 'purchase',
+      title: 'Purchase Reports',
+      subtitle: 'GRN intake, supplier spend & procurement log',
+      metric: `${filteredPurchases.length} orders`,
+      icon: ShoppingBag,
+      toneBg: 'bg-emerald-50 dark:bg-emerald-950/60',
+      toneText: 'text-[#10B981] dark:text-emerald-400',
+    },
+    {
+      id: 'sales',
+      title: 'Sales Reports',
+      subtitle: 'Invoices, VAT, discounts & gross margin',
+      metric: `${filteredSales.length} invoices`,
+      icon: Receipt,
+      toneBg: 'bg-amber-50 dark:bg-amber-950/60',
+      toneText: 'text-[#F59E0B] dark:text-amber-400',
+    },
+    {
+      id: 'recipes',
+      title: 'Recipe Reports',
+      subtitle: 'Production batches & ingredient consumption',
+      metric: `${filteredRecipeMovements.length} events`,
+      icon: ChefHat,
+      toneBg: 'bg-blue-50 dark:bg-blue-950/60',
+      toneText: 'text-[#2563EB] dark:text-blue-400',
+    },
+    {
+      id: 'pnl',
+      title: 'Financial Reports',
+      subtitle: 'Profit & Loss, COGS & operating margin',
+      metric: `${pnlSummary.marginPct.toFixed(1)}% margin`,
+      icon: Landmark,
+      toneBg: 'bg-emerald-50 dark:bg-emerald-950/60',
+      toneText: 'text-[#10B981] dark:text-emerald-400',
+    },
+    {
+      id: 'audit',
+      title: 'Audit Reports',
+      subtitle: 'Security compliance, user & module trail',
+      metric: `${filteredAudit.length} events`,
+      icon: FileSpreadsheet,
+      toneBg: 'bg-slate-100 dark:bg-slate-800',
+      toneText: 'text-[#64748B] dark:text-slate-300',
+    },
+  ];
 
   return (
-    <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <h1
-            className="text-2xl font-bold tracking-tight"
-            style={{color: 'var(--brand-primary)'}}
-          >
-            Reports & Financial Analytics
-          </h1>
-          <p className="text-xs sm:text-sm text-black dark:text-white mt-1">
-            Branch-scoped inventory, sales & discount analytics, purchase, user activity, audit, and Profit & Loss reporting.
-          </p>
+    <div className="space-y-6">
+      <ErpPageHeader
+        title="Reports & Financial Analytics"
+        subtitle="Branch-scoped inventory valuation, procurement, sales & discounts, recipe production, audit compliance, and Profit & Loss reporting."
+        badge="Executive BI"
+        actions={
+          <div className="flex flex-wrap items-center gap-2.5">
+            <select
+              aria-label="Select Report"
+              value={reportType}
+              onChange={(e) => setReportType(e.target.value as ReportType)}
+              className="px-3 py-2 text-xs sm:text-sm rounded-[10px] border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white font-semibold"
+            >
+              <option value="pnl">Select Report: Financial (P&amp;L)</option>
+              <option value="inventory">Select Report: Inventory Report</option>
+              <option value="sales">Select Report: Sales &amp; Discounts</option>
+              <option value="purchase">Select Report: Purchase Report</option>
+              <option value="recipes">Select Report: Recipe &amp; Production</option>
+              <option value="audit">Select Report: Audit Report</option>
+              <option value="variance">Select Report: Allocation Variance</option>
+              <option value="userActivity">Select Report: User Activity</option>
+            </select>
+
+            <ExportToolbar
+              filename={`guansa-${reportType}-report`}
+              title={title}
+              columns={columns}
+              rows={rows}
+            />
+          </div>
+        }
+      />
+
+      {/* 6 Report Category Cards + Secondary Analytical Views */}
+      <div className="space-y-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3">
+          {reportCategoryCards.map((card) => {
+            const Icon = card.icon;
+            const active = reportType === card.id;
+            return (
+              <button
+                key={card.id}
+                type="button"
+                onClick={() => setReportType(card.id)}
+                className={`rounded-[10px] border p-3.5 text-left transition-all shadow-2xs bg-white dark:bg-slate-900 ${
+                  active
+                    ? 'border-[var(--brand-primary)] ring-2 ring-[var(--brand-primary)]/15'
+                    : 'border-slate-200 dark:border-slate-800 hover:border-[var(--brand-primary)]/60'
+                }`}
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${card.toneBg} ${card.toneText}`}>
+                    <Icon className="w-4 h-4" />
+                  </div>
+                  <span className={`text-[11px] font-mono font-semibold ${card.toneText}`}>
+                    {card.metric}
+                  </span>
+                </div>
+                <p className={`mt-2.5 text-xs font-bold ${card.toneText}`}>
+                  {card.title}
+                </p>
+                <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400 line-clamp-2">
+                  {card.subtitle}
+                </p>
+              </button>
+            );
+          })}
         </div>
 
-        <div className="flex flex-wrap items-center gap-3">
-          <select
-            aria-label="Select Report"
-            value={reportType}
-            onChange={(e) => setReportType(e.target.value as ReportType)}
-            className="px-3 py-2 text-xs sm:text-sm rounded-xl border border-[var(--brand-primary)] bg-white dark:bg-slate-800 text-black dark:text-white font-semibold"
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <span className="text-slate-500 dark:text-slate-400 font-medium">Specialized Reports:</span>
+          <button
+            type="button"
+            onClick={() => setReportType('variance')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[10px] border font-semibold transition-colors ${
+              reportType === 'variance'
+                ? 'border-[var(--brand-primary)] bg-[var(--brand-primary)] text-white'
+                : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:border-[var(--brand-primary)]'
+            }`}
           >
-            <option value="pnl">Select Report: Profit &amp; Loss</option>
-            <option value="inventory">Select Report: Inventory Report</option>
-            <option value="sales">Select Report: Sales &amp; Discounts</option>
-            <option value="purchase">Select Report: Purchase Report</option>
-            <option value="variance">Select Report: Allocation Variance</option>
-            <option value="recipes">Select Report: Recipe &amp; Production</option>
-            <option value="userActivity">Select Report: User Activity</option>
-            <option value="audit">Select Report: Audit Report</option>
-          </select>
-
-          <ExportToolbar
-            filename={`guansa-${reportType}-report`}
-            title={title}
-            columns={columns}
-            rows={rows}
-          />
+            <GitCompareArrows className="w-3.5 h-3.5" />
+            Allocation Variance ({filteredAllocations.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setReportType('userActivity')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[10px] border font-semibold transition-colors ${
+              reportType === 'userActivity'
+                ? 'border-[var(--brand-primary)] bg-[var(--brand-primary)] text-white'
+                : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:border-[var(--brand-primary)]'
+            }`}
+          >
+            <Users className="w-3.5 h-3.5" />
+            User Activity Summary ({scopedUsers.length})
+          </button>
         </div>
       </div>
 
       {/* Unified Multi-Filter Bar */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-7 gap-3 rounded-2xl border border-[var(--brand-primary)] bg-white dark:bg-slate-900 p-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-8 gap-3 rounded-[10px] border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 shadow-2xs">
         <div>
-          <label className="block text-[11px] font-semibold text-black dark:text-white mb-1">
+          <label className="block text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400 mb-1">
             Branch
           </label>
           <BranchFilterSelect
@@ -720,35 +894,35 @@ export const ReportsPage: React.FC = () => {
           />
         </div>
         <div>
-          <label className="block text-[11px] font-semibold text-black dark:text-white mb-1">
+          <label className="block text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400 mb-1">
             Start Date
           </label>
           <input
             type="date"
             value={startDate}
             onChange={(e) => setStartDate(e.target.value)}
-            className="w-full px-2.5 py-2 text-xs rounded-xl border border-[var(--brand-primary)] bg-white dark:bg-slate-800 text-black dark:text-white"
+            className="w-full px-2.5 py-2 text-xs rounded-[10px] border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white"
           />
         </div>
         <div>
-          <label className="block text-[11px] font-semibold text-black dark:text-white mb-1">
+          <label className="block text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400 mb-1">
             End Date
           </label>
           <input
             type="date"
             value={endDate}
             onChange={(e) => setEndDate(e.target.value)}
-            className="w-full px-2.5 py-2 text-xs rounded-xl border border-[var(--brand-primary)] bg-white dark:bg-slate-800 text-black dark:text-white"
+            className="w-full px-2.5 py-2 text-xs rounded-[10px] border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white"
           />
         </div>
         <div>
-          <label className="block text-[11px] font-semibold text-black dark:text-white mb-1">
+          <label className="block text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400 mb-1">
             Category
           </label>
           <select
             value={categoryFilter}
             onChange={(e) => setCategoryFilter(e.target.value)}
-            className="w-full px-2.5 py-2 text-xs rounded-xl border border-[var(--brand-primary)] bg-white dark:bg-slate-800 text-black dark:text-white"
+            className="w-full px-2.5 py-2 text-xs rounded-[10px] border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white"
           >
             <option value="ALL">All Categories</option>
             {categories.map((c) => (
@@ -759,13 +933,13 @@ export const ReportsPage: React.FC = () => {
           </select>
         </div>
         <div>
-          <label className="block text-[11px] font-semibold text-black dark:text-white mb-1">
+          <label className="block text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400 mb-1">
             Product
           </label>
           <select
             value={productFilter}
             onChange={(e) => setProductFilter(e.target.value)}
-            className="w-full px-2.5 py-2 text-xs rounded-xl border border-[var(--brand-primary)] bg-white dark:bg-slate-800 text-black dark:text-white"
+            className="w-full px-2.5 py-2 text-xs rounded-[10px] border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white"
           >
             <option value="ALL">All Products</option>
             {scopedProducts.map((p) => (
@@ -776,13 +950,13 @@ export const ReportsPage: React.FC = () => {
           </select>
         </div>
         <div>
-          <label className="block text-[11px] font-semibold text-black dark:text-white mb-1">
+          <label className="block text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400 mb-1">
             User
           </label>
           <select
             value={userFilter}
             onChange={(e) => setUserFilter(e.target.value)}
-            className="w-full px-2.5 py-2 text-xs rounded-xl border border-[var(--brand-primary)] bg-white dark:bg-slate-800 text-black dark:text-white"
+            className="w-full px-2.5 py-2 text-xs rounded-[10px] border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white"
           >
             <option value="ALL">All Users</option>
             {scopedUsers.map((u) => (
@@ -793,13 +967,13 @@ export const ReportsPage: React.FC = () => {
           </select>
         </div>
         <div>
-          <label className="block text-[11px] font-semibold text-black dark:text-white mb-1">
-            {reportType === 'variance' ? 'Variance / Batch Status' : 'Stock Status'}
+          <label className="block text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400 mb-1">
+            {reportType === 'variance' ? 'Variance Status' : 'Stock Status'}
           </label>
           <select
             value={statusFilter}
             onChange={(e) => setStatusFilter(e.target.value)}
-            className="w-full px-2.5 py-2 text-xs rounded-xl border border-[var(--brand-primary)] bg-white dark:bg-slate-800 text-black dark:text-white"
+            className="w-full px-2.5 py-2 text-xs rounded-[10px] border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white"
           >
             <option value="ALL">All Statuses</option>
             {reportType === 'variance' ? (
@@ -818,97 +992,115 @@ export const ReportsPage: React.FC = () => {
             )}
           </select>
         </div>
+        <div>
+          <label className="block text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400 mb-1">
+            Search Rows
+          </label>
+          <div className="relative">
+            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={tableSearch}
+              onChange={(e) => setTableSearch(e.target.value)}
+              placeholder="Filter table..."
+              className="w-full pl-8 pr-2.5 py-2 text-xs rounded-[10px] border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white"
+            />
+          </div>
+        </div>
       </div>
 
       {/* Allocation Variance KPI Strip */}
       {reportType === 'variance' && (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          <div className="rounded-2xl border border-[var(--brand-primary)] bg-white dark:bg-slate-900 p-4">
-            <p className="text-xs font-medium text-black dark:text-white">Tracked Allocations</p>
-            <p className="mt-1.5 text-xl font-bold font-mono tabular-nums text-black dark:text-white">
-              {varianceSummary.total}
-            </p>
-          </div>
-          <div className="rounded-2xl border border-[var(--brand-primary)] bg-white dark:bg-slate-900 p-4">
-            <p className="text-xs font-medium text-black dark:text-white">
-              LOSS Batches ({varianceSummary.lossCount})
-            </p>
-            <p className="mt-1.5 text-xl font-bold font-mono tabular-nums text-red-600 dark:text-red-400">
-              -{varianceSummary.lossValue.toLocaleString()} {currency}
-            </p>
-          </div>
-          <div className="rounded-2xl border border-[var(--brand-primary)] bg-white dark:bg-slate-900 p-4">
-            <p className="text-xs font-medium text-black dark:text-white">
-              MORE Yield ({varianceSummary.moreCount})
-            </p>
-            <p className="mt-1.5 text-xl font-bold font-mono tabular-nums text-emerald-600 dark:text-emerald-400">
-              +{varianceSummary.moreValue.toLocaleString()} {currency}
-            </p>
-          </div>
-          <div className="rounded-2xl border border-[var(--brand-primary)] bg-white dark:bg-slate-900 p-4">
-            <p className="text-xs font-medium text-black dark:text-white">NORMAL (Exact Match)</p>
-            <p className="mt-1.5 text-xl font-bold font-mono tabular-nums text-[#0787F5]">
-              {varianceSummary.normalCount}
-            </p>
-          </div>
+          <ErpKpiCard
+            label="Tracked Allocations"
+            value={varianceSummary.total}
+            icon={GitCompareArrows}
+            tone="primary"
+            subtitle="Filtered batches"
+          />
+          <ErpKpiCard
+            label={`LOSS Batches (${varianceSummary.lossCount})`}
+            value={`-${varianceSummary.lossValue.toLocaleString()} ${currency}`}
+            icon={TrendingDown}
+            tone="danger"
+            subtitle="Shortage value"
+          />
+          <ErpKpiCard
+            label={`MORE Yield (${varianceSummary.moreCount})`}
+            value={`+${varianceSummary.moreValue.toLocaleString()} ${currency}`}
+            icon={TrendingUp}
+            tone="success"
+            subtitle="Over-yield value"
+          />
+          <ErpKpiCard
+            label="NORMAL (Exact Match)"
+            value={varianceSummary.normalCount}
+            icon={CheckCircle2}
+            tone="primary"
+            subtitle="Zero discrepancy"
+          />
         </div>
       )}
 
       {/* Recipe & Production KPI Strip */}
       {reportType === 'recipes' && (
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-          <div className="rounded-2xl border border-[var(--brand-primary)] bg-white dark:bg-slate-900 p-4">
-            <p className="text-xs font-medium text-black dark:text-white">Production Batch Runs</p>
-            <p className="mt-1.5 text-xl font-bold font-mono tabular-nums text-[#0787F5]">
-              {recipeSummary.productionRuns}
-            </p>
-          </div>
-          <div className="rounded-2xl border border-[var(--brand-primary)] bg-white dark:bg-slate-900 p-4">
-            <p className="text-xs font-medium text-black dark:text-white">POS Recipe Deductions</p>
-            <p className="mt-1.5 text-xl font-bold font-mono tabular-nums text-emerald-600 dark:text-emerald-400">
-              {recipeSummary.posDeductions}
-            </p>
-          </div>
-          <div className="rounded-2xl border border-[var(--brand-primary)] bg-white dark:bg-slate-900 p-4">
-            <p className="text-xs font-medium text-black dark:text-white">Ingredient Cost Consumed</p>
-            <p className="mt-1.5 text-xl font-bold font-mono tabular-nums text-amber-600 dark:text-amber-400">
-              {recipeSummary.ingredientCostConsumed.toLocaleString()} {currency}
-            </p>
-          </div>
+          <ErpKpiCard
+            label="Production Batch Runs"
+            value={recipeSummary.productionRuns}
+            icon={ChefHat}
+            tone="primary"
+            subtitle="Completed production batches"
+          />
+          <ErpKpiCard
+            label="POS Recipe Deductions"
+            value={recipeSummary.posDeductions}
+            icon={Activity}
+            tone="success"
+            subtitle="Auto-deducted ingredients"
+          />
+          <ErpKpiCard
+            label="Ingredient Cost Consumed"
+            value={`${recipeSummary.ingredientCostConsumed.toLocaleString()} ${currency}`}
+            icon={DollarSign}
+            tone="warning"
+            subtitle="Total raw material cost"
+          />
         </div>
       )}
 
       {/* Discount Analytics Strip (shown on P&L and Sales & Discounts reports) */}
       {(reportType === 'pnl' || reportType === 'sales') && (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          <div className="rounded-2xl border border-[var(--brand-primary)] bg-white dark:bg-slate-900 p-4">
-            <p className="text-xs font-medium text-black dark:text-white">Total Discounts Given</p>
-            <p className="mt-1.5 text-xl font-bold font-mono tabular-nums text-red-600 dark:text-red-400">
-              -{pnlSummary.discounts.toLocaleString()} {currency}
-            </p>
-          </div>
-          <div className="rounded-2xl border border-[var(--brand-primary)] bg-white dark:bg-slate-900 p-4">
-            <p className="text-xs font-medium text-black dark:text-white">
-              Discount by Percentage ({pnlSummary.percentageCount} orders)
-            </p>
-            <p className="mt-1.5 text-xl font-bold font-mono tabular-nums text-[#0787F5]">
-              -{pnlSummary.percentageDiscounts.toLocaleString()} {currency}
-            </p>
-          </div>
-          <div className="rounded-2xl border border-[var(--brand-primary)] bg-white dark:bg-slate-900 p-4">
-            <p className="text-xs font-medium text-black dark:text-white">
-              Discount by Fixed Amount ({pnlSummary.fixedCount} orders)
-            </p>
-            <p className="mt-1.5 text-xl font-bold font-mono tabular-nums text-amber-600 dark:text-amber-400">
-              -{pnlSummary.fixedDiscounts.toLocaleString()} {currency}
-            </p>
-          </div>
-          <div className="rounded-2xl border border-[var(--brand-primary)] bg-white dark:bg-slate-900 p-4">
-            <p className="text-xs font-medium text-black dark:text-white">Net Sales After Discounts</p>
-            <p className="mt-1.5 text-xl font-bold font-mono tabular-nums text-emerald-600 dark:text-emerald-400">
-              {pnlSummary.netRevenue.toLocaleString()} {currency}
-            </p>
-          </div>
+          <ErpKpiCard
+            label="Total Discounts Given"
+            value={`-${pnlSummary.discounts.toLocaleString()} ${currency}`}
+            icon={Percent}
+            tone="danger"
+            subtitle="Combined POS deductions"
+          />
+          <ErpKpiCard
+            label="Percentage Discounts"
+            value={`-${pnlSummary.percentageDiscounts.toLocaleString()} ${currency}`}
+            icon={Percent}
+            tone="primary"
+            subtitle={`${pnlSummary.percentageCount} orders`}
+          />
+          <ErpKpiCard
+            label="Fixed Amount Discounts"
+            value={`-${pnlSummary.fixedDiscounts.toLocaleString()} ${currency}`}
+            icon={DollarSign}
+            tone="warning"
+            subtitle={`${pnlSummary.fixedCount} orders`}
+          />
+          <ErpKpiCard
+            label="Net Sales After Discounts"
+            value={`${pnlSummary.netRevenue.toLocaleString()} ${currency}`}
+            icon={Receipt}
+            tone="success"
+            subtitle="Pre-VAT net revenue"
+          />
         </div>
       )}
 
@@ -916,33 +1108,34 @@ export const ReportsPage: React.FC = () => {
       {reportType === 'pnl' && (
         <div className="space-y-5">
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-            <div className="rounded-2xl border border-[var(--brand-primary)] bg-white dark:bg-slate-900 p-4">
-              <p className="text-xs font-medium text-black dark:text-white">Gross Sales Revenue</p>
-              <p className="mt-1.5 text-xl font-bold font-mono tabular-nums text-black dark:text-white">
-                {pnlSummary.grossRevenue.toLocaleString()} {currency}
-              </p>
-            </div>
-            <div className="rounded-2xl border border-[var(--brand-primary)] bg-white dark:bg-slate-900 p-4">
-              <p className="text-xs font-medium text-black dark:text-white">Total COGS (Incl. Recipes)</p>
-              <p className="mt-1.5 text-xl font-bold font-mono tabular-nums text-amber-600 dark:text-amber-400">
-                {pnlSummary.totalCogs.toLocaleString()} {currency}
-              </p>
-            </div>
-            <div className="rounded-2xl border border-[var(--brand-primary)] bg-white dark:bg-slate-900 p-4">
-              <p className="text-xs font-medium text-black dark:text-white">Net Operating Profit</p>
-              <p className="mt-1.5 text-xl font-bold font-mono tabular-nums text-emerald-600 dark:text-emerald-400">
-                {pnlSummary.netOperatingProfit.toLocaleString()} {currency}
-              </p>
-            </div>
-            <div className="rounded-2xl border border-[var(--brand-primary)] bg-white dark:bg-slate-900 p-4">
-              <p className="text-xs font-medium text-black dark:text-white">Operating Margin</p>
-              <p
-                className="mt-1.5 text-xl font-bold font-mono tabular-nums"
-                style={{color: 'var(--brand-primary)'}}
-              >
-                {pnlSummary.marginPct.toFixed(1)}%
-              </p>
-            </div>
+            <ErpKpiCard
+              label="Gross Sales Revenue"
+              value={`${pnlSummary.grossRevenue.toLocaleString()} ${currency}`}
+              icon={DollarSign}
+              tone="primary"
+              subtitle="Before discounts"
+            />
+            <ErpKpiCard
+              label="Total COGS (Incl. Recipes)"
+              value={`${pnlSummary.totalCogs.toLocaleString()} ${currency}`}
+              icon={Boxes}
+              tone="warning"
+              subtitle="Direct & recipe cost"
+            />
+            <ErpKpiCard
+              label="Net Operating Profit"
+              value={`${pnlSummary.netOperatingProfit.toLocaleString()} ${currency}`}
+              icon={Landmark}
+              tone={pnlSummary.netOperatingProfit >= 0 ? 'success' : 'danger'}
+              subtitle="After wastage write-offs"
+            />
+            <ErpKpiCard
+              label="Operating Margin"
+              value={`${pnlSummary.marginPct.toFixed(1)}%`}
+              icon={TrendingUp}
+              tone="primary"
+              subtitle={`VAT collected: ${pnlSummary.taxCollected.toLocaleString()} ${currency}`}
+            />
           </div>
 
           <TrendBarChart
@@ -956,61 +1149,74 @@ export const ReportsPage: React.FC = () => {
         </div>
       )}
 
-      {/* Pagination Bar above Report Data Table */}
-      <TablePaginationBar
-        totalItems={pagination.totalItems}
-        startRecord={pagination.startRecord}
-        endRecord={pagination.endRecord}
-        currentPage={pagination.currentPage}
-        totalPages={pagination.totalPages}
-        pageSize={pagination.pageSize}
-        onPageSizeChange={pagination.setPageSize}
-        onPageChange={pagination.setCurrentPage}
-      />
+      {/* Report Data Table Section */}
+      <div className="space-y-3">
+        <ErpSectionHeader
+          title={title}
+          subtitle={`Showing ${sortedItems.length} record(s) matching current filters`}
+        />
 
-      {/* Report Data Table */}
-      <div className="rounded-2xl border border-[var(--brand-primary)] bg-white dark:bg-slate-900 overflow-x-auto">
-        <div className="px-4 py-3 border-b border-[var(--brand-primary)]/30 flex items-center gap-2">
-          <BarChart3 className="w-4 h-4" style={{color: 'var(--brand-primary)'}} />
-          <h2 className="text-sm font-semibold" style={{color: 'var(--brand-primary)'}}>
-            {title}
-          </h2>
-          <span className="text-xs text-black dark:text-white font-mono ml-auto">
-            {rows.length} rows
-          </span>
-        </div>
-        <table className="w-full text-left border-collapse">
-          <thead>
-            <tr className="border-b border-[var(--brand-primary)]/30 text-xs font-semibold text-black dark:text-white">
-              {columns.map((c) => (
-                <th key={c.key} className="py-3 px-4 whitespace-nowrap">
-                  {c.header}
-                </th>
-              ))}
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-[var(--brand-primary)]/20 text-xs text-black dark:text-white">
-            {pagination.paginatedItems.map((r, idx) => (
-              <tr key={idx} className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40">
-                {columns.map((c) => (
-                  <td key={c.key} className="py-2.5 px-4 font-mono tabular-nums whitespace-nowrap">
-                    {String((r as Record<string, unknown>)[c.key] ?? '')}
-                  </td>
+        <TablePaginationBar
+          totalItems={pagination.totalItems}
+          startRecord={pagination.startRecord}
+          endRecord={pagination.endRecord}
+          currentPage={pagination.currentPage}
+          totalPages={pagination.totalPages}
+          pageSize={pagination.pageSize}
+          onPageSizeChange={pagination.setPageSize}
+          onPageChange={pagination.setCurrentPage}
+        />
+
+        <div className="erp-card">
+          <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center gap-2">
+            <BarChart3 className="w-4 h-4 text-[var(--brand-primary)]" />
+            <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+              {title}
+            </h3>
+            <span className="text-xs text-slate-500 dark:text-slate-400 font-mono ml-auto">
+              {sortedItems.length} rows
+            </span>
+          </div>
+          <div className="erp-table-wrap">
+            <table className="erp-table">
+              <thead>
+                <tr>
+                  {columns.map((c) => (
+                    <SortableTh
+                      key={c.key}
+                      label={c.header}
+                      sortKey={c.key}
+                      sort={sort}
+                      onSort={toggleSort}
+                    />
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {pagination.paginatedItems.map((r, idx) => (
+                  <tr key={idx}>
+                    {columns.map((c) => (
+                      <td key={c.key} className="font-mono tabular-nums whitespace-nowrap">
+                        {String((r as Record<string, unknown>)[c.key] ?? '')}
+                      </td>
+                    ))}
+                  </tr>
                 ))}
-              </tr>
-            ))}
-            {rows.length === 0 && (
-              <tr>
-                <td
-                  colSpan={columns.length}
-                  className="py-10 text-center text-xs text-black dark:text-white"
-                >
-                  No records match the selected filters.
-                </td>
-              </tr>
-            )}
-          </tbody>
-        </table>
+                {sortedItems.length === 0 && (
+                  <tr>
+                    <td colSpan={columns.length} className="p-0">
+                      <ErpEmptyState
+                        icon={BarChart3}
+                        title="No matching records"
+                        description="Adjust the branch, date range, category, product, or search query to inspect report data."
+                      />
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
       </div>
     </div>
   );

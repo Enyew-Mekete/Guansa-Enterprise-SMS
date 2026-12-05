@@ -11,6 +11,8 @@ import {
   initDb,
   persist,
   replaceDb,
+  setAuditPruneCutoff,
+  syncRequestContextAfterReconnect,
   uid,
 } from '../db/store.ts';
 import {isAlertVisibleForPermissions} from '../../src/lib/alertAccess.ts';
@@ -22,6 +24,7 @@ import {
   requireAuth,
   requirePermission,
 } from '../middleware/auth.ts';
+import {evaluateExpiryAndOverstockAlerts} from '../services/inventoryService.ts';
 import {isAlertInBranchScope} from './system.routes.ts';
 
 export const adminRouter = Router();
@@ -231,6 +234,7 @@ adminRouter.post('/audit-logs/prune', requireAuth, requirePermission('auditLogs'
   const before = db.auditLogs.length;
   db.auditLogs = db.auditLogs.filter((a) => new Date(a.createdAt).getTime() >= cutoff);
   const removed = before - db.auditLogs.length;
+  setAuditPruneCutoff(new Date(cutoff).toISOString());
   addAuditLog({
     eventName: 'Audit Retention Applied',
     description: `Pruned ${removed} audit log entries older than ${retentionDays} days.`,
@@ -268,6 +272,9 @@ adminRouter.put('/settings', requireAuth, requirePermission('settings', 'update'
     theme: {...db.config.theme, ...(next.theme || {})},
     notifications: {...db.config.notifications, ...(next.notifications || {})},
     backup: {...db.config.backup, ...(next.backup || {})},
+    sales: {...(db.config.sales || {}), ...(next.sales || {})},
+    purchases: {...(db.config.purchases || {}), ...(next.purchases || {})},
+    recipes: {...(db.config.recipes || {}), ...(next.recipes || {})},
   };
 
   const changes: string[] = [];
@@ -307,6 +314,24 @@ adminRouter.put('/settings', requireAuth, requirePermission('settings', 'update'
   if ((prev.theme.buttonColor || '') !== (db.config.theme.buttonColor || '')) {
     changes.push(`Button Color: ${prev.theme.buttonColor || 'Default'} → ${db.config.theme.buttonColor || 'Default'}`);
   }
+  if ((prev.theme.headingColor || '') !== (db.config.theme.headingColor || '')) {
+    changes.push(`Heading & Breadcrumb Color: ${prev.theme.headingColor || 'Inherit Primary'} → ${db.config.theme.headingColor || 'Inherit Primary'}`);
+  }
+  if ((prev.theme.cardBorderColor || '') !== (db.config.theme.cardBorderColor || '')) {
+    changes.push(`Card Border Color: ${prev.theme.cardBorderColor || 'Default'} → ${db.config.theme.cardBorderColor || 'Default'}`);
+  }
+  if ((prev.theme.cardBorderDisplay || 'hairline') !== (db.config.theme.cardBorderDisplay || 'hairline')) {
+    changes.push(`Card Display Method: ${prev.theme.cardBorderDisplay || 'hairline'} → ${db.config.theme.cardBorderDisplay || 'hairline'}`);
+  }
+  if ((prev.theme.cardBgColor || '') !== (db.config.theme.cardBgColor || '')) {
+    changes.push(`Card Surface Color: ${prev.theme.cardBgColor || 'Default'} → ${db.config.theme.cardBgColor || 'Default'}`);
+  }
+  if ((prev.theme.tableBorderColor || '') !== (db.config.theme.tableBorderColor || '')) {
+    changes.push(`Table Border Color: ${prev.theme.tableBorderColor || 'Default'} → ${db.config.theme.tableBorderColor || 'Default'}`);
+  }
+  if ((prev.theme.tableHeaderTextColor || '') !== (db.config.theme.tableHeaderTextColor || '')) {
+    changes.push(`Table Header Color: ${prev.theme.tableHeaderTextColor || 'Default'} → ${db.config.theme.tableHeaderTextColor || 'Default'}`);
+  }
   if ((prev.theme.backgroundColor || '') !== (db.config.theme.backgroundColor || '')) {
     changes.push(`Background Color: ${prev.theme.backgroundColor || 'Default'} → ${db.config.theme.backgroundColor || 'Default'}`);
   }
@@ -323,10 +348,19 @@ adminRouter.put('/settings', requireAuth, requirePermission('settings', 'update'
     changes.push(`SMS Gateway updated (${db.config.sms.providerName})`);
   }
   if (JSON.stringify(prev.notifications) !== JSON.stringify(db.config.notifications)) {
+    db.config.notifications.highStockExpiryThreshold = Math.max(
+      1,
+      Number(db.config.notifications.highStockExpiryThreshold ?? 100)
+    );
+    db.config.notifications.highStockExpiryIntervalDays = Math.max(
+      1,
+      Number(db.config.notifications.highStockExpiryIntervalDays ?? 2)
+    );
     changes.push(
-      `Alert Rules updated (Default Reorder: ${db.config.notifications.defaultReorderLevel ?? 10}, Near Expiry: ${db.config.notifications.nearExpiryDays}d)`
+      `Alert Rules updated (Default Reorder: ${db.config.notifications.defaultReorderLevel ?? 10}, Near Expiry: ${db.config.notifications.nearExpiryDays}d, High-Qty Pre-Expiry: >${db.config.notifications.highStockExpiryThreshold} every ${db.config.notifications.highStockExpiryIntervalDays}d)`
     );
   }
+  evaluateExpiryAndOverstockAlerts();
 
   addAuditLog({
     eventName: 'System Configuration Changes',
@@ -431,6 +465,7 @@ adminRouter.post('/database/reconnect', requireAuth, requirePermission('settings
     dotenv.config({path: envPath, override: true});
   }
   const result = await initDb();
+  await syncRequestContextAfterReconnect();
   const status = getStorageStatus();
   addAuditLog({
     eventName: 'Database Reconnect Tested',

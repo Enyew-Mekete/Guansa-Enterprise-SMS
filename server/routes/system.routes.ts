@@ -30,7 +30,11 @@ import {
   parseClientMeta,
   requireAuth,
 } from '../middleware/auth.ts';
-import {adjustProductStock, evaluateProductAlerts} from '../services/inventoryService.ts';
+import {
+  adjustProductStock,
+  evaluateExpiryAndOverstockAlerts,
+  evaluateProductAlerts,
+} from '../services/inventoryService.ts';
 import {
   createPurchaseRecord,
   processSaleTransaction,
@@ -148,14 +152,26 @@ systemRouter.get('/public-config', (_req, res) => {
 
 systemRouter.get('/bootstrap', requireAuth, (req: AuthedRequest, res) => {
   const db = getDb();
+  if (evaluateExpiryAndOverstockAlerts()) {
+    persist();
+  }
   const perms = req.authPermissions!;
   const actor = req.authUser!;
   const allowedIds = getUserAllowedBranchIds(actor, db);
   const allowedSet = new Set(allowedIds);
   const allBranchesAllowed = hasAllBranchAccess(actor, db);
 
+  const hasFullDashboard = Boolean(
+    perms.modules.dashboard?.view &&
+      perms.modules.dashboard?.create &&
+      perms.modules.dashboard?.update &&
+      perms.modules.dashboard?.delete &&
+      perms.modules.dashboard?.export
+  );
+
   const canSeeAllAllocations = Boolean(
-    perms.special?.viewAllStockAllocations ||
+    hasFullDashboard ||
+      perms.special?.viewAllStockAllocations ||
       perms.modules.requisitions?.update ||
       perms.modules.inventory?.update ||
       perms.modules.reports?.view
@@ -188,11 +204,17 @@ systemRouter.get('/bootstrap', requireAuth, (req: AuthedRequest, res) => {
       ? allBranches
       : allBranches.filter((b) => allowedSet.has(b.id)),
     roles:
-      perms.modules.roles.view || perms.modules.users.view || perms.modules.settings.view
+      hasFullDashboard ||
+      perms.modules.roles.view ||
+      perms.modules.users.view ||
+      perms.modules.settings.view
         ? db.roles.filter((r) => !r.deletedAt)
         : [],
     users:
-      perms.modules.users.view || perms.modules.reports.view || canSeeAllAllocations
+      hasFullDashboard ||
+      perms.modules.users.view ||
+      perms.modules.reports.view ||
+      canSeeAllAllocations
         ? activeUsers
             .filter(
               (u) =>
@@ -233,12 +255,14 @@ systemRouter.get('/bootstrap', requireAuth, (req: AuthedRequest, res) => {
           allowedSet.has(t.fromBranchId) ||
           allowedSet.has(t.toBranchId))
     ),
-    requisitions: perms.modules.requisitions?.view
-      ? canSeeAllAllocations
-        ? allReqs
-        : allReqs.filter((r) => r.requestedById === actor.id)
-      : [],
+    requisitions:
+      hasFullDashboard || perms.modules.requisitions?.view
+        ? canSeeAllAllocations
+          ? allReqs
+          : allReqs.filter((r) => r.requestedById === actor.id)
+        : [],
     allocations:
+      hasFullDashboard ||
       perms.modules.requisitions?.view ||
       perms.modules.sales?.create ||
       perms.modules.recipes?.view ||
@@ -247,8 +271,23 @@ systemRouter.get('/bootstrap', requireAuth, (req: AuthedRequest, res) => {
           ? allAllocs
           : allAllocs.filter((a) => a.salesPersonId === actor.id)
         : [],
+    purchaseRequests:
+      hasFullDashboard ||
+      perms.modules.inventory?.view ||
+      perms.modules.purchases?.view ||
+      perms.modules.alerts?.view
+        ? (db.purchaseRequests || []).filter(
+            (pr) => !pr.deletedAt && (allBranchesAllowed || allowedSet.has(pr.branchId))
+          )
+        : [],
+    recipeProductions:
+      hasFullDashboard || perms.modules.recipes?.view || perms.modules.products?.view
+        ? (db.recipeProductions || [])
+            .filter((rp) => allBranchesAllowed || allowedSet.has(rp.branchId))
+            .slice(0, 500)
+        : [],
     auditLogs:
-      perms.modules.auditLogs.view || perms.modules.reports.view
+      hasFullDashboard || perms.modules.auditLogs.view || perms.modules.reports.view
         ? (allBranchesAllowed
             ? db.auditLogs
             : db.auditLogs.filter((l) =>
@@ -542,6 +581,32 @@ systemRouter.get('/search', requireAuth, (req: AuthedRequest, res) => {
           title: `${s.invoiceNumber} — ${s.customerName}`,
           subtitle: `${s.totalAmount.toLocaleString()} ETB · ${s.paymentMethod}`,
           route: '/sales',
+        });
+      }
+    }
+  }
+
+  if (perms.modules.inventory.view || perms.modules.purchases.view) {
+    for (const pr of (db.purchaseRequests || []).filter(
+      (x) => !x.deletedAt && (allBranchesAllowed || allowedSet.has(x.branchId))
+    )) {
+      const itemsMatch = (pr.items || []).some(
+        (it) =>
+          it.materialName.toLowerCase().includes(q) ||
+          (it.sku || '').toLowerCase().includes(q)
+      );
+      if (
+        pr.requestCode.toLowerCase().includes(q) ||
+        pr.materialName.toLowerCase().includes(q) ||
+        (pr.requestedByName || '').toLowerCase().includes(q) ||
+        itemsMatch
+      ) {
+        results.push({
+          id: pr.id,
+          entityType: 'Purchase Request',
+          title: `${pr.requestCode} — ${pr.materialName}`,
+          subtitle: `${pr.requestedQty} ${pr.unit} · ${pr.requestedByName} · ${pr.status}`,
+          route: '/inventory?tab=purchaseRequests',
         });
       }
     }

@@ -54,40 +54,114 @@ requisitionsRouter.get('/requisitions', requireAuth, requirePermission('requisit
 });
 
 requisitionsRouter.post('/requisitions', requireAuth, requirePermission('requisitions', 'create'), (req: AuthedRequest, res) => {
-  const {productId, branchId, requestedQty, notes} = req.body as {
+  const {productId, branchId, requestedQty, notes, items} = req.body as {
     productId?: string;
     branchId?: string;
     requestedQty?: number;
     notes?: string;
+    items?: Array<{
+      productId?: string;
+      requestedQty?: number;
+      notes?: string;
+    }>;
   };
-  if (!productId || !branchId || !requestedQty || Number(requestedQty) <= 0) {
-    res.status(400).json({error: 'Raw material, branch, and positive quantity are required'});
+  const resolvedBranchId = String(branchId || '').trim();
+  if (!resolvedBranchId) {
+    res.status(400).json({error: 'Source branch is required'});
     return;
   }
-  if (!assertBranchAccess(req, res, String(branchId))) return;
+  if (!assertBranchAccess(req, res, resolvedBranchId)) return;
+
+  const isBatch = Array.isArray(items);
+  const rawLines = isBatch
+    ? items
+    : [{productId, requestedQty, notes}];
+
+  if (!rawLines || rawLines.length === 0) {
+    res.status(400).json({error: 'At least one raw material line is required'});
+    return;
+  }
+
   try {
     const db = getDb();
-    const record = createStockRequisition({
-      productId: String(productId),
-      branchId: String(branchId),
-      requestedQty: Number(requestedQty),
-      notes: String(notes || ''),
-      actorId: req.authUser!.id,
-      actorName: req.authUser!.fullName,
-    });
-    const prodName = db.products.find((p) => p.id === record.productId)?.name || record.productId;
-    const branchName = db.branches.find((b) => b.id === record.branchId)?.name || record.branchId;
-    addAuditLog({
-      eventName: 'Raw Material Requested',
-      description: `${req.authUser!.fullName} requested ${record.requestedQty} ${record.unit} of "${prodName}" from "${branchName}" (${record.requestCode}).`,
-      actorId: req.authUser!.id,
-      actorName: req.authUser!.fullName,
-      action: 'Raw Material Request Submitted',
-      impactedEntity: `${record.requestCode} — ${prodName}`,
-      module: 'Inventory',
-      ...parseClientMeta(req),
-    });
-    res.status(201).json(record);
+    const branch = db.branches.find((b) => b.id === resolvedBranchId && !b.deletedAt);
+    if (!branch) {
+      res.status(400).json({error: 'Selected branch not found'});
+      return;
+    }
+
+    const validatedLines: Array<{productId: string; requestedQty: number; notes: string; prodName: string}> = [];
+    for (let i = 0; i < rawLines.length; i++) {
+      const line = rawLines[i];
+      const pId = String(line?.productId || '').trim();
+      const qty = Number(line?.requestedQty);
+      if (!pId || !Number.isFinite(qty) || qty <= 0) {
+        res.status(400).json({
+          error: `Line #${i + 1}: Raw material and positive quantity are required`,
+        });
+        return;
+      }
+      const prod = db.products.find((p) => p.id === pId && !p.deletedAt);
+      if (!prod) {
+        res.status(400).json({error: `Line #${i + 1}: Requested raw material not found`});
+        return;
+      }
+      validatedLines.push({
+        productId: prod.id,
+        requestedQty: Number(qty.toFixed(4)),
+        notes: String(line?.notes ?? notes ?? '').trim(),
+        prodName: prod.name,
+      });
+    }
+
+    // Reverse before unshifting so the top line in the form appears first in the queue
+    const createdReversed = [...validatedLines].reverse().map((line) =>
+      createStockRequisition({
+        productId: line.productId,
+        branchId: resolvedBranchId,
+        requestedQty: line.requestedQty,
+        notes: line.notes,
+        actorId: req.authUser!.id,
+        actorName: req.authUser!.fullName,
+      })
+    );
+    const created = createdReversed.reverse();
+    const branchName = branch.name || resolvedBranchId;
+
+    if (created.length === 1) {
+      const record = created[0];
+      const prodName = validatedLines[0].prodName;
+      addAuditLog({
+        eventName: 'Raw Material Requested',
+        description: `${req.authUser!.fullName} requested ${record.requestedQty} ${record.unit} of "${prodName}" from "${branchName}" (${record.requestCode}).`,
+        actorId: req.authUser!.id,
+        actorName: req.authUser!.fullName,
+        action: 'Raw Material Request Submitted',
+        impactedEntity: `${record.requestCode} — ${prodName}`,
+        module: 'Inventory',
+        ...parseClientMeta(req),
+      });
+    } else {
+      const summaryText = created
+        .map((r, idx) => `${r.requestCode}: ${r.requestedQty} ${r.unit} ${validatedLines[idx].prodName}`)
+        .join('; ');
+      addAuditLog({
+        eventName: 'Raw Materials Requested (Multi-Line)',
+        description: `${req.authUser!.fullName} requested ${created.length} raw materials from "${branchName}": ${summaryText}.`,
+        actorId: req.authUser!.id,
+        actorName: req.authUser!.fullName,
+        action: 'Multi-Line Raw Material Request Submitted',
+        impactedEntity: `${created.length} Requisitions (${created.map((r) => r.requestCode).join(', ')})`,
+        module: 'Inventory',
+        ...parseClientMeta(req),
+      });
+    }
+
+    if (isBatch) {
+      res.status(201).json({requisitions: created, count: created.length});
+    } else {
+      res.status(201).json(created[0]);
+    }
   } catch (err: any) {
     res.status(400).json({error: err.message});
   }

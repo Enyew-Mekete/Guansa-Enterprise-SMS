@@ -1,4 +1,14 @@
-import type {DiscountType, Product, Purchase, PurchaseItem, Recipe, Sale, SaleItem} from '../../src/types/index.ts';
+import type {
+  DiscountType,
+  Product,
+  Purchase,
+  PurchaseItem,
+  Recipe,
+  Sale,
+  SaleItem,
+  SaleReturnItem,
+  SaleReturnRecord,
+} from '../../src/types/index.ts';
 import {
   findDuplicateProductByBarcode,
   findDuplicateProductBySku,
@@ -8,8 +18,29 @@ import {
   suggestNextUniqueSku,
 } from '../../src/lib/productCodeUtils.ts';
 import {getDb, persist, uid} from '../db/store.ts';
-import {adjustProductStock} from './inventoryService.ts';
+import {
+  adjustProductStock,
+  evaluateExpiryAndOverstockAlerts,
+} from './inventoryService.ts';
 import {recomputeAllocationVariance} from './requisitionService.ts';
+
+const SAFE_ATTACHMENT_RE =
+  /^data:(image\/(png|jpeg|jpg|gif|webp)|application\/pdf|text\/plain|text\/csv|application\/msword|application\/vnd\.openxmlformats-officedocument\.wordprocessingml\.document|application\/vnd\.ms-excel|application\/vnd\.openxmlformats-officedocument\.spreadsheetml\.sheet);base64,[A-Za-z0-9+/=]+$/i;
+
+export function validateAttachmentDataUrl(dataUrl?: string): string | undefined {
+  if (!dataUrl) return undefined;
+  const trimmed = String(dataUrl).trim();
+  if (!trimmed) return undefined;
+  if (trimmed.length > 3_600_000) {
+    throw new Error('Attached document is too large (max ~2.5 MB)');
+  }
+  if (!SAFE_ATTACHMENT_RE.test(trimmed)) {
+    throw new Error(
+      'Unsupported attachment type. Allowed: PDF, Word (.doc/.docx), Excel (.xls/.xlsx), CSV, TXT, PNG, JPG, GIF, or WEBP.'
+    );
+  }
+  return trimmed;
+}
 
 function findActiveRecipeForBranch(productId: string, branchId: string): Recipe | undefined {
   const db = getDb();
@@ -243,6 +274,8 @@ export function createPurchaseRecord(params: {
   notes: string;
   purchaseDate?: string;
   asDraft?: boolean;
+  purchaseRequestId?: string;
+  purchaseRequestOrderedBy?: string;
   attachmentName?: string;
   attachmentDataUrl?: string;
   actorId: string;
@@ -250,10 +283,25 @@ export function createPurchaseRecord(params: {
 }): Purchase {
   const db = getDb();
   const normalizedItems = params.items.map(normalizeAndValidatePurchaseItem);
+  const safeAttachmentUrl = validateAttachmentDataUrl(params.attachmentDataUrl);
   const totalAmount = normalizedItems.reduce(
     (sum, item) => sum + Number(item.quantity) * Number(item.unitCost),
     0
   );
+
+  const linkedPr = params.purchaseRequestId
+    ? (db.purchaseRequests || []).find(
+        (r) => r.id === params.purchaseRequestId && !r.deletedAt
+      )
+    : undefined;
+  if (params.purchaseRequestId && !linkedPr) {
+    throw new Error('Linked Purchase Request was not found');
+  }
+  if (linkedPr && linkedPr.status !== 'ACCEPTED') {
+    throw new Error(
+      `Purchase Request ${linkedPr.requestCode} must be ACCEPTED before recording a purchase (current status: ${linkedPr.status})`
+    );
+  }
 
   const nowIso = new Date().toISOString();
   const purchase: Purchase = {
@@ -265,13 +313,25 @@ export function createPurchaseRecord(params: {
     totalAmount: Number(totalAmount.toFixed(2)),
     status: params.asDraft ? 'DRAFT' : 'PENDING_VERIFICATION',
     purchaseDate: params.purchaseDate || nowIso,
+    purchaseRequestId: linkedPr?.id,
+    purchaseRequestCode: linkedPr?.requestCode,
+    purchaseRequestOrderedBy: linkedPr?.requestedByName || params.purchaseRequestOrderedBy,
     notes: params.notes,
     attachmentName: params.attachmentName,
-    attachmentDataUrl: params.attachmentDataUrl,
+    attachmentDataUrl: safeAttachmentUrl,
     createdBy: params.actorName,
     createdAt: nowIso,
     deletedAt: null,
   };
+
+  if (linkedPr) {
+    linkedPr.status = 'PURCHASED';
+    linkedPr.linkedPurchaseId = purchase.id;
+    linkedPr.linkedGrnNumber = purchase.grnNumber;
+    linkedPr.purchasedById = params.actorId;
+    linkedPr.purchasedByName = params.actorName;
+    linkedPr.purchasedAt = nowIso;
+  }
 
   // Controlled workflow: Purchase intake does NOT register raw materials into Warehouse Stock
   // until Inventory Officer verifies & confirms physical receipt in Stock Receive Queue.
@@ -388,6 +448,7 @@ export function confirmPurchaseReceipt(params: {
   }
 
   syncRecipesUsingIngredients(touchedIngredientIds, nowIso);
+  evaluateExpiryAndOverstockAlerts();
 
   if (!pur.verifiedBy) {
     pur.verifiedById = params.actorId;
@@ -434,6 +495,10 @@ export function updatePurchaseReceipt(params: {
   const pur = db.purchases.find((p) => p.id === params.purchaseId && !p.deletedAt);
   if (!pur) throw new Error('Purchase record not found');
 
+  const safeAttachmentUrl =
+    params.attachmentDataUrl !== undefined
+      ? validateAttachmentDataUrl(params.attachmentDataUrl)
+      : undefined;
   const normalizedItems = params.items.map(normalizeAndValidatePurchaseItem);
 
   const prev = {
@@ -557,7 +622,7 @@ export function updatePurchaseReceipt(params: {
     pur.attachmentName = params.attachmentName || undefined;
   }
   if (params.attachmentDataUrl !== undefined) {
-    pur.attachmentDataUrl = params.attachmentDataUrl || undefined;
+    pur.attachmentDataUrl = safeAttachmentUrl;
   }
 
   persist();
@@ -1019,4 +1084,179 @@ export function softDeleteSaleTransaction(params: {
   sale.deletedAt = new Date().toISOString();
   persist();
   return sale;
+}
+
+export function processSaleReturn(params: {
+  saleId: string;
+  items: Array<{productId: string; quantity: number}>;
+  reason?: string;
+  actorId: string;
+  actorName: string;
+}): {sale: Sale; returnRecord: SaleReturnRecord} {
+  const db = getDb();
+  const sale = db.sales.find((s) => s.id === params.saleId && !s.deletedAt);
+  if (!sale) throw new Error('Sale record not found');
+  if (!Array.isArray(params.items) || params.items.length === 0) {
+    throw new Error('At least one return item and quantity is required');
+  }
+
+  const returnCode = `RET-${new Date().getFullYear()}-${Date.now().toString().slice(-4)}`;
+  const nowIso = new Date().toISOString();
+  const cleanReason = String(params.reason || 'Customer product return').trim();
+
+  // Compute remaining net subtotal & discount ratio before applying returns
+  const prevNetSubtotal = Math.max(
+    0,
+    sale.subtotal - (sale.discountAmount ?? sale.discount ?? 0)
+  );
+  const effectiveDiscountRatio =
+    sale.subtotal > 0
+      ? Math.min(1, (sale.discountAmount ?? sale.discount ?? 0) / sale.subtotal)
+      : 0;
+  const effectiveTaxRate = prevNetSubtotal > 0 ? sale.tax / prevNetSubtotal : 0.15;
+
+  const pendingReturnAdjustments: Array<{
+    saleItem: SaleItem;
+    product: Product;
+    qty: number;
+    lineGross: number;
+    lineDisc: number;
+    lineTax: number;
+    lineRefund: number;
+    lineCogs: number;
+  }> = [];
+
+  // Pre-validate all return lines before mutating stock
+  const requestedByProduct = new Map<string, number>();
+  for (const line of params.items) {
+    const qty = Number(line.quantity);
+    if (!Number.isFinite(qty) || qty <= 0) continue;
+    requestedByProduct.set(
+      line.productId,
+      Number(((requestedByProduct.get(line.productId) || 0) + qty).toFixed(4))
+    );
+  }
+  if (requestedByProduct.size === 0) {
+    throw new Error('Please enter a positive return quantity for at least one product');
+  }
+
+  for (const [productId, reqQty] of requestedByProduct.entries()) {
+    const matchingLines = sale.items.filter((i) => i.productId === productId);
+    if (matchingLines.length === 0) {
+      throw new Error(`Product ${productId} was not part of invoice ${sale.invoiceNumber}`);
+    }
+    const nonRecipeLines = matchingLines.filter((i) => !i.recipeUsed);
+    if (nonRecipeLines.length === 0) {
+      const prodName =
+        db.products.find((p) => p.id === productId)?.name || productId;
+      throw new Error(
+        `"${prodName}" is a recipe-prepared item and cannot be returned via non-recipe bar/direct return.`
+      );
+    }
+    const product = db.products.find((p) => p.id === productId && !p.deletedAt);
+    if (!product) {
+      throw new Error(`Product ${productId} no longer exists`);
+    }
+
+    const totalReturnable = Number(
+      nonRecipeLines
+        .reduce((s, it) => s + Math.max(0, it.quantity - (it.returnedQty || 0)), 0)
+        .toFixed(4)
+    );
+    if (reqQty > totalReturnable + 0.0001) {
+      throw new Error(
+        `Cannot return ${reqQty} ${product.unit} of "${product.name}": only ${totalReturnable} ${product.unit} remaining returnable.`
+      );
+    }
+
+    let leftToAllocate = reqQty;
+    for (const saleItem of nonRecipeLines) {
+      if (leftToAllocate <= 0) break;
+      const lineAvail = Math.max(0, Number((saleItem.quantity - (saleItem.returnedQty || 0)).toFixed(4)));
+      if (lineAvail <= 0) continue;
+      const take = Math.min(lineAvail, leftToAllocate);
+      const lineGross = Number((take * saleItem.unitPrice).toFixed(2));
+      const lineDisc = Number((lineGross * effectiveDiscountRatio).toFixed(2));
+      const lineNet = Math.max(0, Number((lineGross - lineDisc).toFixed(2)));
+      const lineTax = Number((lineNet * effectiveTaxRate).toFixed(2));
+      const lineRefund = Number((lineNet + lineTax).toFixed(2));
+      const lineCogs = Number((take * saleItem.unitCost).toFixed(2));
+
+      pendingReturnAdjustments.push({
+        saleItem,
+        product,
+        qty: take,
+        lineGross,
+        lineDisc,
+        lineTax,
+        lineRefund,
+        lineCogs,
+      });
+      leftToAllocate = Number((leftToAllocate - take).toFixed(4));
+    }
+  }
+
+  let totalRefundGross = 0;
+  let totalRefundDisc = 0;
+  let totalRefundTax = 0;
+  let totalRefundAmount = 0;
+  let totalRefundCogs = 0;
+  const recordItems: SaleReturnItem[] = [];
+
+  for (const adj of pendingReturnAdjustments) {
+    adj.saleItem.returnedQty = Number(((adj.saleItem.returnedQty || 0) + adj.qty).toFixed(4));
+    adjustProductStock({
+      product: adj.product,
+      branchId: sale.branchId,
+      delta: adj.qty,
+      type: 'SALE_RETURN',
+      reason: `Sale Return (${sale.invoiceNumber}): ${cleanReason}`,
+      reference: returnCode,
+      actorId: params.actorId,
+      actorName: params.actorName,
+    });
+    totalRefundGross += adj.lineGross;
+    totalRefundDisc += adj.lineDisc;
+    totalRefundTax += adj.lineTax;
+    totalRefundAmount += adj.lineRefund;
+    totalRefundCogs += adj.lineCogs;
+    recordItems.push({
+      productId: adj.product.id,
+      productName: adj.product.name,
+      quantity: adj.qty,
+      unitPrice: adj.saleItem.unitPrice,
+      unitCost: adj.saleItem.unitCost,
+      refundAmount: adj.lineRefund,
+    });
+  }
+
+  const returnRecord: SaleReturnRecord = {
+    id: uid('ret'),
+    returnCode,
+    items: recordItems,
+    refundSubtotal: Number(Math.max(0, totalRefundGross - totalRefundDisc).toFixed(2)),
+    refundTax: Number(totalRefundTax.toFixed(2)),
+    refundAmount: Number(totalRefundAmount.toFixed(2)),
+    refundCogs: Number(totalRefundCogs.toFixed(2)),
+    reason: cleanReason,
+    returnedById: params.actorId,
+    returnedByName: params.actorName,
+    returnedAt: nowIso,
+  };
+
+  sale.subtotal = Math.max(0, Number((sale.subtotal - totalRefundGross).toFixed(2)));
+  sale.discountAmount = Math.max(
+    0,
+    Number(((sale.discountAmount ?? sale.discount ?? 0) - totalRefundDisc).toFixed(2))
+  );
+  sale.discount = sale.discountAmount;
+  sale.tax = Math.max(0, Number((sale.tax - totalRefundTax).toFixed(2)));
+  sale.totalAmount = Math.max(0, Number((sale.totalAmount - totalRefundAmount).toFixed(2)));
+  sale.totalCogs = Math.max(0, Number((sale.totalCogs - totalRefundCogs).toFixed(2)));
+  sale.returnedAmount = Number(((sale.returnedAmount || 0) + totalRefundAmount).toFixed(2));
+  if (!Array.isArray(sale.returns)) sale.returns = [];
+  sale.returns.unshift(returnRecord);
+
+  persist();
+  return {sale, returnRecord};
 }

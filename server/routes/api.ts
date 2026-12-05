@@ -1,36 +1,49 @@
+ 
 import bcrypt from 'bcryptjs';
 import dotenv from 'dotenv';
 import {Router} from 'express';
 import fs from 'fs';
 import nodemailer from 'nodemailer';
 import path from 'path';
+
 import type {
   OfflineMutation,
   Product,
   PublicUser,
   StockMovement,
 } from '../../src/types/index.ts';
+
 import {
   addAuditLog,
-  adjustProductStock,
-  closeSalesAllocation,
-  createStockRequisition,
-  evaluateProductAlerts,
   flushPostgresWrites,
   getDb,
   getStorageStatus,
   initDb,
   persist,
+  replaceDb,
+  uid,
+} from '../db/store.ts';
+
+import {
+  adjustProductStock,
+  evaluateProductAlerts,
+  pushAlert,
+} from '../services/inventoryService.ts';
+
+import {
+  closeSalesAllocation,
+  createStockRequisition,
+  reviewStockRequisition,
+} from '../services/requisitionService.ts';
+
+import {
   processPurchaseReceipt,
   processSaleTransaction,
-  pushAlert,
-  replaceDb,
-  reviewStockRequisition,
   softDeleteSaleTransaction,
-  uid,
   updatePurchaseReceipt,
   updateSaleTransaction,
-} from '../db/store.ts';
+} from '../services/transactionService.ts';
+
 import {
   type AuthedRequest,
   parseClientMeta,
@@ -39,6 +52,7 @@ import {
   signJwt,
   verifyJwt,
 } from '../middleware/auth.ts';
+
 import {
   isValidEthiopianPhone,
   issueOtp,
@@ -48,6 +62,7 @@ import {
 } from '../utils/otp.ts';
 
 export const apiRouter = Router();
+
 
 function sanitizeUser(user: ReturnType<typeof getDb>['users'][number]): PublicUser {
   const db = getDb();
@@ -2327,10 +2342,22 @@ apiRouter.post('/sales', requireAuth, requirePermission('sales', 'create'), (req
       actorId: req.authUser!.id,
       actorName: req.authUser!.fullName,
     });
-    const recipeSummary = sale.items
-      .filter((i) => i.recipeUsed && i.recipeDeductions?.length)
-      .flatMap((i) => i.recipeDeductions!.map((d) => `${d.deductedQty} ${d.unit} ${d.ingredientName}`))
-      .join(', ');
+
+
+  const recipeSummary = sale.items
+  .filter(
+    (item: (typeof sale.items)[number]) =>
+      item.recipeUsed && (item.recipeDeductions?.length ?? 0) > 0
+  )
+  .flatMap((item: (typeof sale.items)[number]) =>
+    (item.recipeDeductions ?? []).map(
+      (deduction) =>
+        `${deduction.deductedQty} ${deduction.unit} ${deduction.ingredientName}`
+    )
+  )
+  .join(', ');
+
+
     addAuditLog({
       eventName: 'Sale Recorded',
       description: `Completed ${sale.invoiceNumber} for "${sale.customerName}" (${sale.totalAmount.toLocaleString()} ETB, ${sale.paymentMethod})${recipeSummary ? `; auto-consumed: ${recipeSummary}` : ''}.`,

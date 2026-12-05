@@ -92,14 +92,14 @@ export const UNIVERSAL_WORKFLOWS: Array<{
     howTo: 'Use the Branch Filter dropdown (All Branches, Head Office, and all branches including newly created ones) on Dashboard, Products, Inventory, Raw Materials, Recipes, Purchases, Sales & POS, Reports, Users, and Audit Logs. Single-branch users are locked to their assigned branch automatically.',
   },
   {
-    operation: 'Page Size & Table Pagination',
+    operation: 'Page Size, Sorting & Table Pagination',
     privilege: 'All Data Views',
-    howTo: 'Every non-empty table or grid shows a right-aligned pagination bar directly above it ("Showing X-Y of Z records") with Page Size options: 5, 10 (default), 50, 100, and All. Your choice is saved across navigation and browser reloads.',
+    howTo: 'Every table displays sticky column headers with click-to-sort arrows and a pagination bar directly above it ("Showing X-Y of Z records") with Page Size options: 5, 10 (default), 25, 50, 100, and All. Your choice is saved across navigation and browser reloads.',
   },
   {
     operation: 'Export (PDF, Excel, CSV, Print)',
     privilege: '<Module> -> Export',
-    howTo: 'Click "Export Report" at the top-right of any data screen and choose one of four formats: (1) As PDF (formatted management report), (2) As Excel (.xlsx workbook), (3) As CSV (raw data file), or (4) Print (prints the filtered table). For single invoices/GRNs/labels, use "Print Receipt", "Print GRN", or "Print Label" inside the preview modal.',
+    howTo: 'Click "Export Report" at the top-right of any data screen and choose one of four formats: (1) As PDF (formatted management report), (2) As Excel (.xlsx workbook), (3) As CSV (raw data file), or (4) Print (prints the filtered table). For single invoices/GRNs/RFQs/labels, use "Print Receipt", "Print GRN", "Print RFQ", or "Print Label" inside the preview modal.',
   },
 ];
 
@@ -273,63 +273,57 @@ export const MODULE_GUIDE_SECTIONS: ModuleGuideSection[] = [
   {
     id: 'dashboard',
     number: '02',
-    title: 'Dashboard (Role-Related vs. All Dashboards)',
-    subtitle: 'Branch Filter Dropdown, Role-Scoped Operational Overview & Full Executive Multi-Branch Dashboards',
+    title: 'Dashboard — Enterprise SMS & Role-Scoped Operations Center',
+    subtitle: 'Enterprise SMS Dashboard (75/75 Privileges), Dynamic Role Dashboards, 6-Card Sparkline Row 1 & Balanced Analytics',
     overview:
-      'Every authenticated user lands on the Dashboard. A dynamic Branch Filter dropdown at the top-right allows filtering KPIs, charts, watchlists, and activity feeds by All Branches, Head Office, or any individual store branch (automatically updating when new branches are created). Users whose role grants ALL 5 Dashboard privileges see "All Dashboards"; others automatically see a "Role-Related Dashboard" filtered to their permitted modules and allowed branch scope.',
-    rolesSummary: 'Role-Related View (Default for All Roles) · All Dashboards (Requires all 5 Dashboard privileges)',
+      'Every authenticated user lands on a true role-based Dashboard tailored dynamically to their permissions. Removing all Dashboard privileges hides Dashboard from the sidebar and redirects login directly to the role\'s first permitted module (such as Sales & POS for a Cashier). Granting Dashboard -> View renders a Role-Related Dashboard scoped only to permitted modules and branches, while granting all 5 Dashboard privileges (View, Add, Edit, Delete, Export) unlocks the full Enterprise SMS Dashboard across all KPIs and charts. Row 1 renders up to 6 critical KPI cards with larger color-coded icons, higher visual prominence on Revenue and Inventory Value, warning highlights on Low Stock and Pending Receipts, trend percentages, and inline 7-day sparkline charts in an adaptive zero-gap layout.',
+    rolesSummary: 'No Dashboard Priv -> Hidden & Auto-Redirect · Dashboard View -> Role-Based · All 5 Dashboard Privs -> Full Executive Dashboard',
     screenKey: 'dashboard',
     actions: [
       {
-        action: 'Role-Related Dashboard vs. All Dashboards',
+        action: '3-Tier Dashboard Access Control (Hidden / Role-Based / Full Executive)',
+        permission: 'Roles -> Dashboard Privileges',
+        steps:
+          'Uncheck all Dashboard checkboxes to hide Dashboard and auto-redirect staff to their primary workspace. Grant Dashboard -> View for a Role-Related View scoped to the role\'s permitted modules, or toggle "All" on the Dashboard row to grant full Enterprise SMS Dashboard analytics across all modules.',
+      },
+      {
+        action: 'Quick Role Actions Bar, Receipt Pipeline & Balanced Charts Grid',
+        permission: 'Module Permissions (View / Create)',
+        steps:
+          'Launch role-authorized workflows directly from Quick Role Actions (New Sale, Record Purchase, Create PRO, Verify Receipts, Request Raw Materials, Prepare Recipe), monitor Pending/Verified/Received/Rejected receipts, and analyze balanced Sales vs Purchases, Inventory Movements, Monthly Revenue, Allocation Variance Pie, Top Products, Top Raw Materials, and Category Value charts.',
+      },
+      {
+        action: 'Operational Watchlists, Priority Alerts & Role Report Shortcuts',
         permission: 'Automatic by Role RBAC',
         steps:
-          'When logged in without all 5 Dashboard privileges, the header displays "Role-Related Dashboard" alongside your allowed branch badges, hiding KPIs/charts for unpermitted modules. Granting all 5 Dashboard permissions unlocks "All Dashboards" executive charts and cross-module KPIs.',
-      },
-      {
-        action: 'Filter by Branch & Timeframe (Daily / Weekly / Monthly / Yearly)',
-        permission: 'Dashboard / Branch Access',
-        steps:
-          'Use the Branch Filter dropdown in the top header (All Branches, Head Office, or specific branch) and switch between Daily, Weekly, Monthly, or Yearly tabs to recalculate revenue, stock value, gross profit, and trend charts.',
-      },
-      {
-        action: 'Allocation Variance & Balances Pie Chart (Loss / Normal / More)',
-        permission: 'Requisitions View / View All Allocations',
-        steps:
-          'Positioned directly before Top Selling Products, the Allocation Variance & Balances card visualizes Loss (Red), Normal (System Color), and More (Green #159E37) in a clean Pie Chart + Legend that scales cleanly regardless of allocation volume. Click any pie slice or legend item to drill straight into Reports -> Allocation Variance (pre-filtered by LOSS, NORMAL, or MORE) with full Search and Page Size pagination.',
-      },
-      {
-        action: 'Inspect Watchlists & Global Search (Ctrl+K / Cmd+K)',
-        permission: 'Authenticated User / Dashboard Export',
-        steps:
-          'Review Low-Stock Watchlist triggers (showing products at or below Reorder Level) and press Ctrl+K or click the top header search bar to jump to permitted records, or use Export Report (when permitted).',
+          'Use the Branch Filter dropdown (All Branches, Head Office, or specific store) to scope KPIs, charts, Low Stock Reorder Triggers, Priority Alerts, PRO/RFQ Queue, Recent Audit Activities, and clickable Role-Relevant Report cards.',
       },
     ],
   },
   {
     id: 'products',
     number: '03',
-    title: 'Product Catalog & Barcode Registry (Direct-Sale & Recipe Products)',
-    subtitle: 'Raw Materials Excluded · Select Product Name from Available Raw Materials (Auto Cost) & Printable Labels',
+    title: 'Product Catalog & Barcode Registry',
+    subtitle: '4 Summary KPI Cards, 11-Column Sortable Table, Bulk Actions & Printable Barcode/QR Labels',
     overview:
-      'Displays ONLY sellable Products: (1) recipe-prepared finished menu items created via Recipes, and (2) packaged direct-sale retail items (such as Packed Water) registered directly from Available Raw Materials. Pure warehouse raw materials are intentionally excluded from this catalog and managed under Purchases & Raw Materials. When clicking "+ Add Product", "Product Name" is selected directly from Available Raw Materials, and Cost Price (ETB) is inherited automatically from that raw material without requiring a Cost Price input field.',
+      'Displays ONLY sellable Products: (1) recipe-prepared finished menu items created via Recipes, and (2) packaged direct-sale retail items (such as Packed Water) registered directly from Available Raw Materials. The redesigned header places 4 clickable KPI Summary Cards (Total Products, Active Products, Low Stock Products, Out Of Stock Products) above an 11-column sortable table (Product thumbnail, SKU, Barcode, Category, Branch, Cost Price, Selling Price, Stock, Reorder Level, Status, Actions) with row-selection Bulk Actions.',
     rolesSummary: 'Module: Products · Actions: View, Create, Update, Delete, Export',
     screenKey: 'products',
     actions: [
       {
-        action: 'Search, Product Category, Branch & Stock Status Dropdowns',
+        action: 'Filter via 4 KPI Cards, Search, Category, Branch & Stock / Override Status',
         permission: 'Products -> View',
         steps:
-          'Use the search box to match product name, SKU, or barcode, and filter via Product Categories (Food, Soft Drink, Cold Drink, Pizza, Burger, etc.), Branch Filter, and Stock Status dropdowns (All Stock / Low Stock / Out of Stock). Only Recipe Menu Items and Direct POS Sale items appear.',
+          'Click Total, Active, Low Stock, or Out Of Stock KPI cards to filter instantly, or select "Override Products" in the Stock Status dropdown to list finished items prepared via Manual Recipe Raw Material Override (marked with a "Manual Override" badge). Tables default to 5 rows per page across all modules.',
       },
       {
         action: 'Register New Product (+ Add Product -> Select From Available Raw Materials & Direct POS Sale)',
         permission: 'Products -> Create',
         steps:
-          'Click "+ Add Product", select "Product Name" from Available Raw Materials (Active Raw Material Allocations or Warehouse Raw Materials — unit and Cost Price ETB inherit automatically with no Cost Price input box shown), choose a Product Category (e.g., Soft Drink, Cold Drink), enter Selling Price, Reorder Level, and auto-suggested SKU & Barcode. Leave Opening Quantity at 0 to await Inventory receipt (or enter > 0 for verified opening stock), and configure special checkboxes: "Direct POS Sale (No Recipe Needed, e.g. Packed Water — sellable after Inventory receives stock)", "Track Batch & Expiry Dates", and "Finished / Menu Item (Recipe Eligible)".',
+          'Click "+ Add Product", select "Product Name" from Available Raw Materials (Cost Price ETB inherits automatically), choose a Product Category (e.g., Soft Drink, Cold Drink), enter Selling Price, Reorder Level (pre-filled from Settings), and auto-suggested SKU & Barcode. Leave Opening Quantity at 0 to await Inventory receipt (or enter > 0 for verified opening stock), and toggle "Direct POS Sale", "Track Batch & Expiry Dates", and "Finished / Menu Item".',
       },
       {
-        action: 'Edit Product',
+        action: 'Edit Product & Quick Actions',
         permission: 'Products -> Update',
         steps:
           'Click Edit on any product row to adjust Selling Price, Product Category, Direct POS Sale eligibility, Track Batch & Expiry Dates, barcode, or reorder threshold. Cost Price continues syncing from the source raw material or recipe; before-and-after values log to Audit Logs.',
@@ -341,10 +335,10 @@ export const MODULE_GUIDE_SECTIONS: ModuleGuideSection[] = [
           'Click "Label" on any product row to preview its Code128 Barcode and QR Code card, then click Print Label for physical shelf or package tagging.',
       },
       {
-        action: 'Import Excel & Export Report (+ Add Product, Import Excel, Export Report)',
+        action: 'Import Excel, Bulk Actions & Export Report',
         permission: 'Products -> Create / Delete / Export',
         steps:
-          'Top-right actions appear in order: "+ Add Product", "Import Excel", and "Export Report". Click Delete and choose "Confirm Delete" to remove an unused product safely while preserving history, or click "Export Report" to download as PDF, Excel, CSV, or Print.',
+          'Top-right actions appear in order: "+ Add Product", "Import Excel", and "Export Report". Select checkboxes on multiple rows to execute Bulk Actions, or click Delete -> "Confirm Delete" to remove an unused product safely.',
       },
     ],
     tips: [
@@ -355,36 +349,36 @@ export const MODULE_GUIDE_SECTIONS: ModuleGuideSection[] = [
   {
     id: 'categories',
     number: '04',
-    title: 'Categories Management (Product vs. Raw Material Sidebar Dropdown)',
-    subtitle: 'Sidebar Dropdown (All / Product Category / Raw Material Category) & Swapped Top-Right Actions',
+    title: 'Category Management (Table & Hierarchical Tree View)',
+    subtitle: '4 Summary Cards, Parent-Child Tree View (Expand/Collapse) & Type-Separated Hierarchy',
     overview:
-      'Maintains a strict separation between Product Categories (used on Product Catalog, Recipes, and Sales POS filters: Food, Soft Drink, Cold Drink, Pizza, Burger) and Raw Material Categories (used on Purchase Material Intake and Raw Materials: Raw Materials, Dry & Sweeteners, Vegetables & Produce, Meats & Dairy). In the left sidebar, "Categories" expands cleanly into three sub-views: All Categories, Product Category, and Raw Material Category — synchronized with the page filter. In the top-right action bar, "+ Add Category" appears first on the left of "Export Report".',
+      'Maintains strict separation between Product Categories and Raw Material Categories. Features 4 clickable KPI Summary Cards (Total Categories, Product Categories, Raw Material Categories, Inactive Categories) and a Table View / Tree View toggle with Expand All / Collapse All controls to inspect parent-child category hierarchies alongside an 8-column sortable table (Category Name, Type, Parent, Description, Items, Status, Created Date, Actions).',
     rolesSummary: 'Module: Categories · Actions: View, Create, Update, Delete, Export',
     screenKey: 'categories',
     actions: [
       {
-        action: 'Navigate via Sidebar Dropdown (All / Product Category / Raw Material Category)',
+        action: 'Switch Between Table View & Hierarchical Tree View',
         permission: 'Categories -> View',
         steps:
-          'Expand "Categories" in the left sidebar and click "All Categories", "Product Category", or "Raw Material Category" (or use the Type dropdown next to the search box). The header title and filtered table switch immediately between All, Product Categories (PRODUCT), and Raw Material Categories (RAW_MATERIAL).',
+          'Use the "Table" / "Tree View" toggle in the filter bar to inspect parent categories with nested child nodes using Expand/Collapse controls, or sort the 8-column table by Category Name, Type, Parent, Items, Status, or Created Date.',
       },
       {
-        action: 'Create Category ("+ Add Category" Top-Right Primary Button)',
-        permission: 'Categories -> Create',
+        action: 'Navigate via Sidebar Dropdown & KPI Cards',
+        permission: 'Categories -> View',
         steps:
-          'Click "+ Add Category" (positioned first in the top-right action bar before "Export Report"). Choose Category Type ("Product Category" or "Raw Material Category" — pre-selected from your active sidebar view), optionally link a Type-Matched Parent Category, specify Category Name and Description, and save.',
+          'Expand "Categories" in the left sidebar (All Categories, Product Category, Raw Material Category) or click any of the 4 KPI summary cards (Total, Product, Raw Material, Inactive).',
       },
       {
-        action: 'Edit Category',
-        permission: 'Categories -> Update',
+        action: 'Create & Edit Category ("+ Add Category")',
+        permission: 'Categories -> Create / Update',
         steps:
-          'Click the Edit icon next to a category to update its type, name, or description across all linked items.',
+          'Click "+ Add Category" (positioned first in the top-right action bar before "Export Report"). Choose Category Type ("Product Category" or "Raw Material Category"), optionally link a Type-Matched Parent Category, specify Name, Status, and Description, and save.',
       },
       {
-        action: 'Confirm Delete & Export Report (Top-Right Secondary Button)',
+        action: 'Confirm Delete & Export Report',
         permission: 'Categories -> Delete / Export',
         steps:
-          'Click Delete and press "Confirm Delete" in the dialog to archive an unused category safely, or click "Export Report" (to the right of "+ Add Category") -> As PDF / As Excel / As CSV / Print.',
+          'Click Delete and press "Confirm Delete" in the dialog to archive an unused category safely, or click "Export Report" -> As PDF / As Excel / As CSV / Print.',
       },
     ],
   },
@@ -400,10 +394,10 @@ export const MODULE_GUIDE_SECTIONS: ModuleGuideSection[] = [
     secondaryScreenKey: 'receiveQueue',
     actions: [
       {
-        action: 'Stock Receive Queue (Inventory -> Stock Receive Queue)',
+        action: 'Stock Receive Queue — Mandatory Review Before Verify',
         permission: 'Inventory -> Update',
         steps:
-          'Open Inventory -> Stock Receive Queue in the sidebar. Review 4 workflow KPIs (Pending Receipts, Verified Receipts, Received Stock, Rejected Receipts). Click "Verify" after checking Material Name, Category, Quantity, Unit, Branch, Batch & Expiry, then click "Confirm Receipt" to increment branch raw-material stock and create batches — or click "Reject" with a mandatory reason.',
+          'Open Inventory -> Stock Receive Queue in the sidebar. Click "Review & Verify" on any incoming purchase receipt to inspect supplier, PRO reference, material names, quantities, unit costs, batch numbers, expiry dates, and attached documents inside the inspection modal. Only after reviewing can the Inventory Officer click "Verify Details", "Confirm Receipt & Post Stock", or "Reject" with a reason.',
       },
       {
         action: 'Receive Stock (GRN / Supplier Intake — Sidebar: Inventory -> Receive Stock)',
@@ -430,10 +424,16 @@ export const MODULE_GUIDE_SECTIONS: ModuleGuideSection[] = [
           'Every Raw Material row displays its Category and is classified per branch using its Reorder Level (pre-filled from Default Reorder Level in Settings -> Alerts & Rules): (1) Healthy = Branch Qty > Reorder Level; (2) Low Stock = 0 < Branch Qty <= Reorder Level; (3) Out of Stock = Branch Qty <= 0. Stock Health Reports track Low Stock, Dead Stock, Fast Moving, Slow Moving (by Used / Outflow Qty), and Expired / Near Expiry raw-material batches.',
       },
       {
-        action: 'Switch Inventory Tabs, Category Search, Branch Filter & Page Size',
+        action: 'Stock Health Rules, Analytics Tab & Purchase Requests (PRO/RFQ)',
+        permission: 'Inventory -> View / Create / Settings -> Update',
+        steps:
+          'Switch to Inventory -> Analytics for Stock Valuation by Branch, Movement Trends & Low/Healthy Health Distribution, or open Inventory -> Purchase Requests to create multi-item PRO/RFQ requisitions (RFQ00001+) supporting Existing or New Raw Materials (with spacious multi-digit Qty inputs), target prices, delivery deadlines, and optional file attachments (PDF, DOCX, PNG, JPG). Clicking "Add Material Line" inserts each new line at the top of the request list for immediate entry.',
+      },
+      {
+        action: 'Switch Inventory Tabs, Total Available Stock Card, Branch Filter & Page Size',
         permission: 'Inventory -> View',
         steps:
-          'Use the tabs on Inventory (Current Stock, Stock Receive Queue, Batches & Expiry, Movement History, Branch Transfers, Stock Health Reports) — each displaying Raw Material and Category columns — search by raw material name, category, SKU, barcode, or batch, filter dynamically by branch, and adjust Page Size (5, 10, 50, 100, All).',
+          'Click either "Stock Value" or "Total Available Stock" KPI card to inspect Current Stock, or switch tabs across Current Stock, Stock Receive Queue, Batches & Expiry, Movement History, Branch Transfers, Purchase Requests, Stock Health Reports, and Analytics. Tables default to 5 rows per page (selectable up to All).',
       },
       {
         action: 'Export Report (Top-Right)',
@@ -446,37 +446,37 @@ export const MODULE_GUIDE_SECTIONS: ModuleGuideSection[] = [
   {
     id: 'stockRequests',
     number: '06',
-    title: 'Raw Materials Module (Available Raw Material, My Usage & Requisition Queue)',
-    subtitle: 'Left Sidebar Dropdown Views, Consolidated Available Balances & Finish Batch (ALC-2026-2655)',
+    title: 'Raw Materials Module (Catalog, Available Raw Material, My Usage & Requisition Queue)',
+    subtitle: '4 Summary Cards, Raw Materials Catalog Tab, Consolidated Available Balances & Finish Batch (ALC-*)',
     overview:
-      'Navigation under Raw Materials in the left sidebar expands directly to three dedicated views: (1) Available Raw Material (default when clicking Raw Materials), (2) My Usage, and (3) Requisition Queue (eliminating duplicate page-level tab bars). Salespersons and Sales Managers request raw materials in Requisition Queue; once approved by the Inventory Officer / Stock Controller, stock enters Available Raw Material with Raw Material ID (ALC-*), SKU / Barcode, Category, Approved Qty, Used / Produced Qty, and Remaining Qty. Authorized roles then prepare products inside the Recipes module, which automatically deducts ingredients from Available Raw Material and adds finished units into Products. Every requisition, approval, edit, reversal, and batch closure records to Audit Logs.',
+      'Provides 4 clickable KPI Summary Cards (Total Raw Materials, Low Stock Alerts, Active Allocations, Pending Requests) and 4 sidebar-synced views: (1) Raw Materials Catalog (registering new raw materials directly), (2) Available Raw Material, (3) My Usage, and (4) Requisition Queue. Once approved by the Inventory Officer / Stock Controller, stock enters Available Raw Material with Raw Material ID (ALC-*), SKU / Barcode, Category, Approved Qty, Used / Produced Qty, and Remaining Qty.',
     rolesSummary:
       'Module: Raw Materials (Requisitions) · Special: View All Stock Allocations, Reverse & Edit Approved Raw Material Requests',
     screenKey: 'stockRequests',
     actions: [
       {
-        action: 'Available Raw Material (Sidebar Default View)',
-        permission: 'Requisitions -> View',
+        action: 'Raw Materials Catalog & Available Raw Material',
+        permission: 'Requisitions -> View / Products -> Create',
         steps:
-          'Click "Raw Materials" (or "Available Raw Material" in the sidebar dropdown). Review active allocations showing Raw Material ID, Raw Material Name, SKU / Barcode, Category, Branch / Holder, Approved, Used / Produced, and Remaining quantities (alongside Store fallback stock). Click View for batch breakdown or "Finish Batch" when done.',
+          'Click "Raw Materials Catalog" to register or inspect raw material SKUs, categories, costs, and reorder thresholds, or open "Available Raw Material" to view active ALC-* allocations with Approved, Used/Produced, and Remaining balances.',
       },
       {
-        action: 'Request Raw Material (Sidebar: Raw Materials -> Requisition Queue)',
+        action: 'Multi-Line Request Raw Material (Sidebar: Raw Materials -> Requisition Queue)',
         permission: 'Requisitions -> Create',
         steps:
-          'Open Raw Materials -> Requisition Queue in the sidebar (or click "+ Request Raw Material"). Choose Branch and Raw Material stocked in that branch to preview Branch Warehouse Stock, Previous Active Remaining balance, and Combined Balance on Approval (e.g., 5 kg previous + 10 kg new = 15 kg active). Submit for Inventory Officer review.',
+          'Open Raw Materials -> Requisition Queue in the sidebar (or click "+ Request Raw Material"). Choose Source Branch and click "+ Add Raw Material" to request multiple raw materials in one submission — each newly added material line inserts at the top of the list with live Warehouse Stock, Previous Active Remaining balance, and Combined Balance on Approval previews. Submit to generate individual REQ-* requests for Inventory Officer approval.',
       },
       {
         action: 'Approve & Issue or Reject (Auto-Consolidates Active Batches)',
         permission: 'Requisitions -> Update',
         steps:
-          'In Requisition Queue, Inventory Officer / Stock Controller clicks "Approve & Issue" to deduct approved qty from Branch Warehouse Stock and issue it into Available Raw Material. If an ACTIVE allocation already exists for that (User + Product + Branch), the new qty merges cleanly into that balance; new products open separate ALC-* cards.',
+          'In Requisition Queue, Inventory Officer / Stock Controller clicks "Approve & Issue" to deduct approved qty from Branch Warehouse Stock and issue it into Available Raw Material. Active allocations for the same (User + Product + Branch) consolidate automatically.',
       },
       {
         action: 'My Usage & Finish Batch — ALC-2026-2655',
         permission: 'Requisitions -> View / Update',
         steps:
-          'Open Raw Materials -> My Usage in the left sidebar. Toggle "All Branch Staff" vs. "My Usage Only" (when granted View All Allocations), and filter by All / Active / Closed / Reversed / Loss / More / Normal. Click "Finish Batch" on an active batch (e.g., ALC-2026-2655) when finished or at shift close. Enter "Actual Remaining Quantity Returned to Branch Stock" and notes, then click "Close Batch & Record Variance". Actual Consumed = Issued Qty - Returned Qty; Variance = Recipe Used Qty - Actual Consumed. Example (1.00 kg Sugar @ 100 ETB/kg, Recipe Used 0.40 kg): Return 0.60 kg -> NORMAL (0 ETB); Return 0.50 kg -> LOSS (-0.10 kg / -10 ETB, fires Variance Loss alert); Return 0.70 kg -> MORE (+0.10 kg / +10 ETB gain). Returned stock immediately restores into Branch Warehouse Stock.',
+          'Open Raw Materials -> My Usage in the left sidebar. Toggle "All Branch Staff" vs. "My Usage Only" and filter by status/variance. Click "Finish Batch" on an active batch (e.g., ALC-2026-2655), enter "Actual Remaining Quantity Returned to Branch Stock", and click "Close Batch & Record Variance" to classify NORMAL / LOSS / MORE and restore returned stock.',
       },
       {
         action: 'Reverse / Edit Approved Request',
@@ -486,179 +486,173 @@ export const MODULE_GUIDE_SECTIONS: ModuleGuideSection[] = [
       },
     ],
     tips: [
-      'Clicking the parent "Raw Materials" sidebar item opens Available Raw Material automatically while expanding the 3-item dropdown (Available Raw Material, My Usage, Requisition Queue).',
+      'Clicking the parent "Raw Materials" sidebar item expands all 4 sub-views cleanly in the left navigation.',
       'All-Branch managers and Sales Managers can view cross-branch allocations and variance on both Dashboard Pie Chart and Reports -> Allocation Variance.',
     ],
   },
   {
     id: 'recipes',
     number: '07',
-    title: 'Recipes, Auto Ingredient Costing & Profit/Loss Pricing',
-    subtitle: 'Unified Manual Recipe & Product Name + Product Category, Auto Costing & Live Profit/Loss Sync',
+    title: 'Recipes, Cost Breakdown & Manual Override History',
+    subtitle: '4 Summary KPIs, Table/Cards View, % Markup Costing, Cost Breakdown Modal & Override Audit Log',
     overview:
-      'Defines raw-material quantities consumed per batch and uses a unified manual "Recipe Title & Finished Product Name" field together with a "Product Category" selector (Food, Soft Drink, Cold Drink, Pizza, Burger, etc.) — eliminating any Finished Product dropdown because the Recipe itself prepares and registers the finished Product automatically. The system sums every added ingredient\'s purchase cost divided by Output Yield Quantity, pre-fills the suggested Selling Price (editable or clearable with live Profit/Loss preview), and synchronizes the finished Product directly into Product Catalog & POS (never into Inventory / Stock, which remains exclusively for Raw Materials). Preparing a batch ("Prepare") deducts ingredients from Available Raw Material and adds finished units into Products.',
-    rolesSummary: 'Module: Recipes · Prepare Requires: Recipes -> Update or Create + Branch Access · Special: Manual Recipe Override',
+      'Defines raw-material BOM quantities consumed per batch and computes live ingredient cost automatically. Features 4 KPI Summary Cards (Total Recipes, Prepared Units, Avg Recipe Margin, Manual Overrides), a Table / Cards view toggle, a Recipe Cost Breakdown modal inspecting ingredient-level costs & margin, percentage markup suggestions (+30% / editable), and a dedicated Manual Override History tab when producing from empty raw materials.',
+    rolesSummary: 'Module: Recipes · Prepare Requires: Recipes -> Update or Create + Branch Access · Special: Manual Recipe Raw Material Override',
     screenKey: 'recipes',
     actions: [
       {
-        action: 'Create Recipe, Branch Applicability & Prepare Initial Batches Now (Optional)',
+        action: 'Create Recipe, Cost + % Markup Suggestion & Branch Applicability',
         permission: 'Recipes -> Create',
         steps:
-          'Click "+ Create Recipe", type the unified "Recipe Title & Finished Product Name (Manual Entry)" (e.g., Classic Beef Burger), choose its "Product Category" (Food, Soft Drink, Cold Drink, Pizza, Burger, etc.), and set Yield Quantity & Unit. Configure "Branch Applicability (Optional)" (check "Apply to All Branches" or pick specific branches), add Raw Material Ingredients (auto-calculating Batch Cost & Unit Cost and suggesting Selling Price, with live +Profit / Break-Even / -Loss indicator), and optionally enter "Prepare Initial Batches Now (Optional)" + "Target Branch for Initial Preparation" (leave 0 to configure the recipe only; enter > 0, including decimals like 0.5, to immediately deduct Available Raw Material and add produced units into Products on save).',
+          'Click "+ Create Recipe", enter "Recipe Title & Finished Product Name", select Product Category and Yield Qty/Unit, and click "+ Add Ingredient" (new ingredient rows prepend at the top for fast entry). The system totals Raw Material Cost (e.g., 10 ETB) and lets you apply a % Markup (e.g., +30% -> 13 ETB) or edit Selling Price manually with live +Profit / -Loss preview.',
       },
       {
-        action: 'Prepare Recipe Batch into Products (Role & Branch Scoped)',
-        permission: 'Recipes -> Update or Create + Branch Scope',
+        action: 'Switch Table / Cards View & Inspect Recipe Cost Breakdown Modal',
+        permission: 'Recipes -> View',
         steps:
-          'In Recipes, privileged users click "Prepare" on cards enabled for their branch access. A branch-scoped Sales Manager prepares into their assigned branch, while Super Admin can pick any specific applicable branch. Enter Number of Batches (whole or decimal like 0.5 or 1.25), inspect Products Stock Impact & Raw Material deductions (Raw Material ID, SKU/Barcode, Category, Approved/Used/Rem, Store stock), and click "Prepare into Products" to move stock from Raw Materials into Products (PRODUCTION_IN).',
+          'Toggle between the sortable Recipes Table and Card Grid, and click "Breakdown" on any recipe to inspect per-ingredient unit costs, cost share percentages, suggested vs. active selling price, and net margin.',
+      },
+      {
+        action: 'Prepare Recipe Batch & Manual Recipe Raw Material Override',
+        permission: 'Recipes -> Update or Create / Special -> Manual Recipe Raw Material Override',
+        steps:
+          'Click "Prepare" to deduct ingredients from Available Raw Material into Products (PRODUCTION_IN). When ingredients are empty or insufficient and your role holds "Manual Recipe Raw Material Override", enabling the Override checkbox notifies clearly with the exact finished Product and empty Raw Material names, leaves main store stock and future restocks untouched (never deducting prior shortfalls later), logs the batch in Production & Manual Override History, and tags the product for filtering under Products -> Override Products.',
       },
       {
         action: 'Edit Recipe & "Use Cost Price" Reset Button',
         permission: 'Recipes -> Update',
         steps:
-          'Click Edit on any recipe card to rename, change Product Category, update Branch Applicability, add/remove ingredients, update yield, adjust manual Selling Price, or click "Use Cost Price" to snap back to the latest purchase-derived ingredient cost. Updating linked purchase costs automatically re-syncs Recipe unit cost and Product cost.',
-      },
-      {
-        action: 'Manual Override, Branch Filter & Audit Trail',
-        permission: 'Recipes -> Update / Special -> Manual Recipe Override',
-        steps:
-          'Authorized users holding Special -> Manual Recipe Override may check "Manual Override" if stock threshold warns. Every recipe creation, selling price change (including Profit/Loss), edit, and preparation batch logs permanently to Audit Logs.',
+          'Click Edit on any recipe to update ingredients, yield, % markup, or manual Selling Price. Updating linked purchase costs automatically re-syncs Recipe unit cost and Product cost.',
       },
     ],
     tips: [
-      'Special Case — Prepare Initial Batches Now (Optional): Setting 0 registers the Recipe & Product without touching raw materials; setting > 0 both saves the Recipe and prepares that batch immediately in the chosen Target Branch.',
-      'Special Case — Use Cost Price vs. Manual Selling Price: Increasing or reducing Selling Price updates the linked Product retail price live and previews Profit (green) or Loss (red) per unit and per batch.',
+      'Special Case — Prepare Initial Batches Now (Optional): Setting 0 registers the Recipe & Product without touching raw materials; setting > 0 both saves the Recipe and prepares that batch immediately.',
+      'Manual Override History filters by date range, branch, recipe, and actor for kitchen compliance audits.',
     ],
   },
   {
     id: 'purchases',
     number: '08',
-    title: 'Purchases & Inline Material Intake (Controlled Workflow)',
-    subtitle: 'Add-Product-Style Material Intake (Raw Material Categories) -> Inventory Stock Receive Queue -> Auto Sync',
+    title: 'Purchases Dropdown (Recorded Purchases & Purchase Requests)',
+    subtitle: '2 Sidebar Views, Default Collapsed Analytics, PRO/RFQ Acceptance & GRN Verification',
     overview:
-      'Registers newly purchased raw materials and supplier deliveries directly without selecting from an existing product dropdown list. The intake form mirrors "+ Add Product" (Material Name, Raw Material Category, Unit, auto-assigned/editable SKU & Barcode, Variant, Reorder Level, Cost Price, Qty, Track Expiry & Batch #), and the main table displays Purchase ID, Purchase Material Name, Category, Cost, Qty, Branch & Status, and Actions (View, Edit, Delete). Records save as Pending Verification until an Inventory Officer confirms receipt in Inventory -> Stock Receive Queue — adding Warehouse Stock, creating batches, and re-syncing dependent Recipe ingredient costs.',
-    rolesSummary: 'Module: Purchases · Actions: View, Create, Update (Purchase Edit), Delete, Export',
+      'Purchases expands in the left sidebar into two dedicated sub-menus: "Recorded Purchases" (supplier deliveries & GRNs) and "Purchase Requests" (incoming PRO/RFQ requisitions sent by Inventory Officers). Purchasing Officers never create Purchase Requests themselves; instead, Inventory Officers submit PRO/RFQs from Inventory, and Purchasing Officers review, selectively accept/reject, and convert accepted requests into Recorded Purchases. Analytics charts default to collapsed ("Show Analytics") for fast operational focus.',
+    rolesSummary: 'Module: Purchases · Actions: View, Create, Update (Accept/Reject PRO & Edit Purchase), Delete, Export',
     screenKey: 'purchases',
     actions: [
       {
-        action: 'Register Purchase Record (Inline Material Form — Raw Material Categories)',
+        action: 'Purchases -> Purchase Requests (Review PRO/RFQ Sent From Inventory)',
+        permission: 'Purchases -> Create / Update',
+        steps:
+          'Open Purchases -> Purchase Requests in the sidebar. Inspect incoming PRO/RFQ codes (RFQ00001+), Created Date, requested Existing/New materials, and attached documents (View / Download / Print). Click "Accept" to select approved items, set accepted quantities, and enter an optional confirmed delivery date—or click "Reject" with review notes.',
+      },
+      {
+        action: 'Purchases -> Recorded Purchases & Show Analytics Toggle',
         permission: 'Purchases -> Create',
         steps:
-          'Click "+ Record Purchase", fill Supplier Name, Receiving Branch, and Purchase Date. Under Purchased Material Intake, enter Purchase Material Name, Raw Material Category, Unit of Measure, Cost Price (ETB), Qty, Reorder Level, optional Variant / Batch / Expiry, and auto-suggested SKU/Barcode (click "+ Add Material Line" for multi-item deliveries). Save as Draft or Submit (Pending Verification) into Inventory > Stock Receive Queue.',
+          'Click "Record Purchase" on any Accepted PRO/RFQ (or in Recorded Purchases) to pre-fill linked materials and PRO reference, click "+ Add Material Line" to prepend additional lines at the top of the form, enter Supplier, Cost Price, Qty, Reorder Level, and Batch/Expiry, and submit to Inventory -> Stock Receive Queue. Click "Show Analytics" whenever you want to expand the 3 procurement charts.',
       },
       {
-        action: 'Inventory Confirmation -> Auto Warehouse Stock & Recipe Cost Sync',
-        permission: 'Inventory -> Update (Stock Receive Queue)',
-        steps:
-          'Once Inventory Officer clicks Confirm Receipt in Inventory -> Stock Receive Queue, the purchased material is stored in Branch Warehouse Stock (and stays hidden from Finished Product Catalog). Salespersons/Managers can request it in Raw Materials -> Requisition Queue, and any Recipe using that material automatically updates its calculated ingredient cost.',
-      },
-      {
-        action: 'View, Edit & Delete Purchases + Single GRN Print',
+        action: 'View, Download Attachments, Edit, Confirm Delete & Print Single GRN',
         permission: 'Purchases -> View / Update / Delete / Export',
         steps:
-          'Inspect Purchase ID, Purchase Material Name, Category, Cost, Qty, and Actions on every row. Click View (Eye) -> "Print GRN" for a single Goods Receiving Note, Edit to adjust material info or cost/qty (updating received stock & dependent recipes automatically), Delete -> "Confirm Delete" to archive/reverse safely, or "Export Report" (PDF, Excel, CSV, Print).',
+          'Inspect Purchase ID, PR Reference, Material Name, Category, Cost, Qty, and Status. Click View -> "Print GRN" or download attached documents, Edit to update lines, Delete -> "Confirm Delete", or Export Report (PDF, Excel, CSV, Print).',
       },
     ],
   },
   {
     id: 'sales',
     number: '09',
-    title: 'Sales Orders & POS Checkout',
-    subtitle: 'Product Category & Product Name Columns (Between Customer & Branch), "Filter by" Bar & Direct/Recipe Stock',
+    title: 'Sales Orders, POS Checkout & Bar Sale Returns',
+    subtitle: '4 Summary KPIs, 4 Sales Charts, Non-Recipe Product Returns & Single Invoice Print',
     overview:
-      'Processes POS sales for two verified product paths in the selected branch: (1) Finished menu items configured with an active Recipe (and prepared into Products via Recipes), and (2) Direct-Sale retail products added via Products -> "+ Add Product" with "Direct POS Sale (No Recipe Needed)" checked (such as Packed Water) once Inventory Officer receives stock into that branch. The Sales Orders table displays Invoice #, Customer, Product Category, Product Name (placed right between Customer and Branch), Branch, Payment, Discount, Total, COGS, Cashier/Seller, Date, and Actions — with the exact same Product Category and Product Name columns carried through exports, View Invoice, and Single Print Receipts.',
-    rolesSummary: 'Module: Sales · Actions: View, Create, Update (Edit Order), Delete, Export',
+      'Processes POS sales for Recipe-configured products and Direct-Sale retail products (e.g., Packed Water, bottled bar items) once Inventory confirms branch stock. Features 4 KPI Summary Cards (Today\'s Sales, Monthly Sales, Orders Count, Average Order Value), 4 interactive charts (Sales Revenue Trend, Top Selling Products, Sales by Payment Method, Branch Sales Comparison), Bar / Direct-Sale Product Returns (restoring stock & logging return reasons), and a sortable Orders table.',
+    rolesSummary: 'Module: Sales · Actions: View, Create, Update (Edit Order / Return), Delete, Export',
     screenKey: 'sales',
     actions: [
       {
         action: 'Sell Recipe Items & Direct-Sale Received Products at POS',
         permission: 'Sales -> Create',
         steps:
-          'Click "+ New Sale / POS" in the top-right header. Select Outlet / Branch (locked for single-branch staff), Customer Name, and Payment Method. The Sellable Product dropdown lists Recipe-configured products ("Recipe") and Direct-Sale products that already have received branch stock ("Direct Stock", e.g., Packed Water). Unreceived items and raw materials cannot be sold. Review the "Products Stock Impact" preview (before -> after qty), pick Discount Mode — Percentage (%) or Fixed Amount (ETB) applied before 15% VAT — optionally toggle Manual Override (when role permits), and click "Complete Sale" to deduct from Products (SALE_OUT).',
+          'Click "+ New Sale / POS" in the top-right header. Select Outlet / Branch, Customer Name, and Payment Method. Click "+ Add Line Item" (new items insert at the top), pick Recipe or Direct Stock items, review Products Stock Impact, select Discount Mode (% or Fixed ETB pre-VAT), optionally toggle Manual Override (when permitted), and click "Complete Sale" (SALE_OUT).',
       },
       {
-        action: 'Inspect Sold Products Table (Product Category & Product Name Between Customer & Branch)',
+        action: 'Process Bar / Direct-Sale Product Returns',
+        permission: 'Sales -> Update',
+        steps:
+          'On any sale containing direct-sale / non-recipe products (such as bar drinks or packaged goods), click "Return" to enter return quantities and reason. Returned quantities restore directly into Products branch stock and adjust order totals and audit logs.',
+      },
+      {
+        action: 'Inspect Sales Analytics ("Show Analytics") & Filter Orders',
         permission: 'Sales -> View',
         steps:
-          'Every row in the Sales Orders table displays Customer -> Product Category -> Product Name -> Branch in exact left-to-right sequence, showing all sold product names and categories clearly (and exporting those exact columns in PDF, Excel, and CSV). Opening View or Print Receipt also displays both Product Name and Product Category for every line item.',
+          'Sales charts default to collapsed ("Show Analytics") so POS Checkout and order tables appear immediately. Click "Show Analytics" to view Revenue Trend, Top Products, Payment Method split, and Branch Comparison, or filter orders by Search, Category, Date, Product, Branch, or Payment (default 5 rows per page).',
       },
       {
-        action: 'Filter Sales Orders ("Filter by" Dropdown: Category, Date, Product, Branch, Payment)',
-        permission: 'Sales -> View',
-        steps:
-          'Directly beneath the top-right action buttons (+ New Sale / POS, Import POS, Print All Sales, Export Report), use the Search box and "Filter by" dropdown. Choosing Category, Date, Product, Branch, or Payment reveals the targeted sub-filter input cleanly below it to narrow invoices instantly.',
-      },
-      {
-        action: 'Print Single Receipt vs. Print All Sales',
+        action: 'Sticky Actions Column & Single Receipt vs. Print All Sales',
         permission: 'Sales -> View / Export',
         steps:
-          'To print a SINGLE customer receipt, click the Receipt/View button on one row (or open "Sales Invoice — INV-...") and click "Print Receipt" — ONLY that single invoice prints. To print the full filtered sales list, click "Print All Sales" in the page header or "Export Report -> Print".',
-      },
-      {
-        action: 'Edit, Confirm Delete, Pagination, Bulk CSV & Export Report',
-        permission: 'Sales -> Update / Delete / Export',
-        steps:
-          'Choose Page Size (5, 10, 50, 100, All) above the table, click "Edit" to modify a sale order (discount, lines & Products stock reconcile automatically), "Delete" -> "Confirm Delete" to archive safely, "Import POS" for bulk CSV upload, or "Export Report".',
+          'The right-hand Actions column (View, Return, Receipt/Print, Edit, Delete) stays pinned and visible on all screen widths. Click View/Receipt on a row -> "Print Receipt" for a single invoice, or use "Print All Sales" / "Export Report" (PDF, Excel, CSV, Print) for the filtered dataset.',
       },
     ],
   },
   {
     id: 'reports',
     number: '10',
-    title: 'Reports, Allocation Variance & Profit/Loss',
-    subtitle: 'Top-Right "Select Report" Dropdown (8 Reports) Beside Export Toolbar, P&L & Variance Analytics',
+    title: 'Reports, 6 Category Cards & Profit/Loss Analytics',
+    subtitle: '6 Clickable Report Category Cards, Multi-Filter Bar, Sortable Tables & Unified Export',
     overview:
-      'Provides executive financial and operational reporting across 8 selectable reports accessed via the top-right "Select Report" dropdown directly beside "Export Report": Financial P&L, Raw Materials Inventory Report, Sales Summary (with Discount Mode & Discount Analytics), Purchase Summary, Allocation Variance (by Salesperson, Raw Material & Branch), Recipe & Production, User Activity, and Audit Summary.',
+      'Provides executive financial and operational reporting via 6 clickable Report Category Cards directly below the header (Inventory Reports, Purchase Reports, Sales Reports, Recipe Reports, Financial Reports, Audit Reports) plus specialized views (Allocation Variance & User Activity) and the top-right Select Report dropdown beside Export Report.',
     rolesSummary: 'Module: Reports · Actions: View, Export',
     screenKey: 'reports',
     actions: [
       {
-        action: 'Switch Reports via Top-Right "Select Report" Dropdown',
+        action: 'Navigate via 6 Category Cards or Top-Right "Select Report" Dropdown',
         permission: 'Reports -> View',
         steps:
-          'Use the "Select Report" dropdown in the top-right header (immediately before "Export Report") to switch seamlessly between Financial P&L, Inventory Report (Raw Material, Category, Stock Qty, Unit Cost, Valuation, Status), Sales & Discounts, Purchase Report, Allocation Variance, Recipe & Production, User Activity, and Audit Report.',
+          'Click any of the 6 Report Category Cards (Inventory, Purchase, Sales, Recipe, Financial P&L, Audit) or specialized chips (Allocation Variance, User Activity) to load KPIs, charts, and sortable report tables immediately.',
       },
       {
         action: 'Allocation Variance Report (Salesperson & Product Loss/Normal/More)',
         permission: 'Reports -> View',
         steps:
-          'Select "Allocation Variance" in "Select Report" to see KPI totals (Total Tracked, LOSS Count & ETB Value, MORE Count & ETB Gain, NORMAL Count), filter by Status (ALL, LOSS, MORE, NORMAL, ACTIVE, CLOSED) and Branch, and inspect every Salesperson/User + Raw Material Product row with Issued, Recipe Used, Returned, Variance Qty, and ETB Impact.',
+          'Select Allocation Variance to inspect KPI totals (Tracked Allocations, LOSS Batches & ETB Value, MORE Yield & ETB Gain, NORMAL Count), filter by Status and Branch, and sort every salesperson/material row.',
       },
       {
-        action: 'Recipe & Production Report & Discount Analytics',
-        permission: 'Reports -> View',
-        steps:
-          'Select "Recipe & Production" to audit all production batches (PRD-*) alongside ingredient costs, or "Sales Summary" / "Financial P&L" to inspect Percentage vs. Fixed Discounts, Net Subtotal, 15% VAT & Gross Profit.',
-      },
-      {
-        action: 'Apply Branch Filter, Date Range, Page Size & Export',
+        action: 'Apply Multi-Filter Bar, Search, Sort & Export',
         permission: 'Reports -> View / Export',
         steps:
-          'Filter dynamically by Branch and Start/End Date, adjust Page Size (5, 10, 50, 100, All) above any report table, and click "Export Report" (top right) for As PDF, As Excel (.xlsx), As CSV, or Print.',
+          'Combine Branch, Start/End Date, Category, Product, User, Status, and Search Rows filters, sort any column header, adjust Page Size (5, 10, 25, 50, 100, All), and click "Export Report" (PDF, Excel, CSV, Print).',
       },
     ],
   },
   {
     id: 'alerts',
     number: '11',
-    title: 'Alerts & Automated Watchlists',
-    subtitle: 'Role-Scoped Alert Visibility, "All Alerts" Dropdown Beside Branch Filter & 3-Column Card Grid',
+    title: 'Alerts & Automated Reorder Triggers',
+    subtitle: '4 Clickable KPI Cards, Table & Card Grid Views, Quick Reorder & RBAC Scoping',
     overview:
-      'Automatically generates operational and security alerts according to your individual alert settings in Settings -> Alerts & Rules and enforces strict RBAC visibility across the Alerts page, header notification bell, and backend APIs: Security alerts (Failed Login, Password Expiry) are visible ONLY to roles with Users privileges; Variance Loss alerts appear ONLY to roles with Requisitions, Reports, or View All Stock Allocations privileges; and Stock/Expiry alerts appear to roles with Inventory, Products, Purchases, or Alerts Update access (filtered to assigned branches). Quick Reorder submits a branch-scoped purchase directly to the Pending Verification queue.',
+      'Automatically generates operational and security alerts according to Inventory & Alert settings and enforces strict RBAC visibility across the Alerts page, header notification bell, and backend APIs. Displays 4 clickable KPI Cards (Unread Alerts, Critical Alerts, Stock & Reorder, Expiry & Governance) and supports switching between a sortable Alerts Table and a 3-column Card Grid with one-click Quick Reorder.',
     rolesSummary: 'Module: Alerts · RBAC-Scoped Visibility · Actions: View, Update (Mark Read), Export',
     screenKey: 'alerts',
     actions: [
       {
-        action: 'Filter Using "All Alerts" Dropdown & Branch Filter (3-Column Card Grid)',
+        action: 'Filter via 4 KPI Cards, Dropdowns & Table / Cards Toggle',
         permission: 'Alerts -> View / Role & Branch Scoped',
         steps:
-          'Select an alert category from the "All Alerts" dropdown (All Alerts, Unread Only, Low Stock, Out of Stock, Near Expiry, Variance Loss, and — for User Admins only — Security & Auth) placed directly beside "All Branches". Review the clean 3-column alert card grid (no status pills), adjust Page Size above the grid, click "Quick Reorder" to submit a reorder purchase into Inventory > Stock Receive Queue, or click "Configure Alert Rules" (when permitted) to open Settings -> Alerts & Rules.',
+          'Click any of the 4 KPI cards or use the Category and Branch filters. Switch between Table View (sticky sortable columns for Title, Type, Severity, Branch, Status, Created, Actions) and Cards View, or click "Quick Reorder" / "Configure Alert Rules".',
+      },
+      {
+        action: 'High-Qty Pre-Expiry Alert Cadence & Repeat Interval Policy',
+        permission: 'Alerts -> View / Settings -> Update',
+        steps:
+          'High-Qty Pre-Expiry notifications cleanly state branch, material, quantity exceeding threshold, days remaining before expiry, and batch number. Internally, the system enforces your configured Repeat Interval Days (e.g., repeating every 2 day(s) until branch stock drops below the High-Qty Pre-Expiry Threshold or expires).',
       },
       {
         action: 'Mark Individual or All Permitted Alerts Read',
         permission: 'Alerts -> Update',
         steps:
-          'Click "Mark Read" / "Dismiss" on any visible alert card or "Mark All Read" at the top right to acknowledge ONLY the alerts permitted for your role and branch scope (hidden admin alerts remain unread for Super Admin).',
+          'Click "Mark Read" on any visible alert or "Mark All Read" at the top right to acknowledge ONLY the alerts permitted for your role and branch scope.',
       },
     ],
   },
@@ -666,137 +660,107 @@ export const MODULE_GUIDE_SECTIONS: ModuleGuideSection[] = [
     id: 'roles',
     number: '12',
     title: 'Dynamic Role & RBAC Matrix',
-    subtitle: 'Granular 75-Privilege Control, Per-Role OTP Expiry & Custom Role Builder',
+    subtitle: '4 Summary KPIs, Table & Card Views, 75-Privilege Control & Per-Role OTP Expiry',
     overview:
-      'Controls sidebar menu visibility, module access, action permissions (View, Create, Edit, Delete, Export), 5 special administrative privileges, and per-role OTP expiration minutes. Each role card displays granted privileges out of total privileges (X/75 Privileges).',
+      'Controls sidebar menu visibility, module access, action permissions (View, Create, Edit, Delete, Export), 5 special administrative privileges (including Manual Recipe Raw Material Override), and per-role OTP expiration minutes. Displays 4 KPI Cards and opens by default in Cards View with a switch to Table View.',
     rolesSummary: 'Module: Roles · Actions: View, Create, Update, Delete',
     screenKey: 'roles',
     actions: [
       {
-        action: 'Define New Role',
-        permission: 'Roles -> Create',
+        action: 'Define & Edit Roles in Cards (Default) or Table View',
+        permission: 'Roles -> Create / Update',
         steps:
-          'Click "+ Define New Role", enter Role Name, Description, and Role OTP Expiration Minutes, toggle the required module checkboxes (View/Create/Edit/Delete/Export) and Special Privileges, and save.',
+          'Roles opens in Cards View by default. Click "+ Define New Role" or Edit on any role card/row to configure Role Name, Description, Role OTP Expiration Minutes, all 14 module action checkboxes (including 3-tier Dashboard access), and all 5 special privileges.',
       },
       {
-        action: 'Edit Role Permissions & OTP Expiry',
-        permission: 'Roles -> Update',
-        steps:
-          'Click the Edit pencil icon on any role card to modify module privileges, all 5 special privileges (Reset Password, Manage Users, Manual Recipe Override, View All Stock Allocations, Reverse & Edit Approved Stock Requests), or OTP expiry minutes.',
-      },
-      {
-        action: 'Confirm Delete Custom Role & Paginate Grid',
+        action: 'Confirm Delete Custom Role & Paginate Directory',
         permission: 'Roles -> Delete',
         steps:
-          'Adjust Page Size above the role cards grid, or click the Trash icon on custom roles and press "Confirm Delete" (Super Admin default role is protected) to safely archive unused roles.',
+          'Sort roles by Name, Type, Assigned Users, Privileges, or OTP Expiry, adjust Page Size (5, 10, 25, 50, 100, All), or click Delete -> "Confirm Delete" on custom roles.',
       },
     ],
   },
   {
     id: 'users',
     number: '13',
-    title: 'User Management & Branch-Scoped Access Control',
-    subtitle: 'Create Users, Branch Filter, Assign Roles & Branch Scope (Single / Selected / All) & Password Reset',
+    title: 'User Management & Access Provisioning',
+    subtitle: '4 Summary KPIs (Total, Active, Disabled, Online), Live Presence & Branch Scope Control',
     overview:
-      'Central directory for creating staff accounts, filtering users by Branch, assigning roles and branch access scopes, toggling per-user OTP enforcement, activating/disabling accounts, and issuing temporary password resets. By default, non-Super Admin users are restricted to ONLY their assigned Single Branch unless explicitly granted Selected Branches or All Branches.',
+      'Central directory for creating staff accounts, monitoring live 24h Online status indicators, filtering by Status & Branch, assigning roles and branch access scopes (Single / Selected / All), toggling per-user OTP enforcement, activating/disabling accounts, and issuing temporary password resets.',
     rolesSummary: 'Module: Users · Special Privileges: Manage Users, Reset Password',
     screenKey: 'users',
     actions: [
       {
-        action: 'Create User & Configure Branch Access Scope',
-        permission: 'Users -> Create / Manage Users',
+        action: 'Filter via 4 KPI Cards, Status & Branch Dropdowns',
+        permission: 'Users -> View',
         steps:
-          'Click "+ Create User", enter Full Name, Username, Email, Ethiopian Phone (+251...), Role, and Primary Branch. Under "Branch Access Scope", choose Single Assigned Branch (default — e.g., sales person sells only in their assigned branch), Selected Branches (multi-branch checkboxes), or All Branches, and toggle OTP Enabled.',
+          'Click Total Users, Active Users, Disabled Users, or Online Users KPI cards to filter the directory instantly, sort columns, and inspect green online presence badges next to active staff.',
       },
       {
-        action: 'Filter by Branch, Edit Profile & Paginate Directory',
-        permission: 'Users -> Update / Manage Users',
+        action: 'Create User (Unique Username, Email & Phone), Branch Scope, Reset Password & Status',
+        permission: 'Users -> Create / Update / Delete / Reset Password',
         steps:
-          'Use the Branch Filter dropdown and Page Size selector above the table. Click Edit on a user row to update contact info, reassign Role, change Primary Branch, or expand/restrict Branch Access Scope. Exact previous-to-new transitions are recorded in Audit Logs.',
-      },
-      {
-        action: 'Reset User Password (No Old Password Required)',
-        permission: 'Special -> Reset Password',
-        steps:
-          'Click the Key icon on any user row. Enter a custom or auto-generated temporary password. The user will be forced to change this temporary password upon their next login.',
-      },
-      {
-        action: 'Disable / Activate User & Confirm Delete',
-        permission: 'Users -> Update / Delete',
-        steps:
-          'Toggle user status between ACTIVE and DISABLED or click Delete -> "Confirm Delete" to safely archive obsolete accounts while keeping audit history intact.',
+          'Click "+ Create User" to assign a unique Username, unique Email, and unique Ethiopian Phone Number (+2519... or 09... — validated immediately in the form and on the server to prevent duplicates), along with Role, Primary Branch, Branch Access Scope (Single / Selected / All), and OTP flag. Use row actions to Edit, Reset Password, Disable/Activate, or Delete -> "Confirm Delete".',
       },
     ],
   },
   {
     id: 'auditLogs',
     number: '14',
-    title: 'Enterprise Audit Trail',
-    subtitle: 'Complete System-Wide Activity Logging with Branch Filter, Before/After Diffs, IP, Device & Browser',
+    title: 'Enterprise Audit Trail & Activity Timeline',
+    subtitle: '4 KPI Cards, User & Module Activity Charts, Sortable Table & Chronological Timeline View',
     overview:
-      'Maintains a tamper-evident chronological trail covering every single system activity: logins, blocked/locked/disabled login attempts, OTP dispatch/resend/verification failures, self password changes, logouts, inventory receipts/verifications/transfers/adjustments, raw material requests/approvals/edits/reversals/Finish Batch closures, recipe configuration and preparation runs, POS sales/imports/edits/deletions, alert dismissals, role/user/branch updates, SMTP/DB connectivity tests, and configuration changes.',
+      'Maintains a tamper-evident chronological trail covering every system activity. Displays 4 clickable KPI Cards (Login Activities, Create Actions, Update Actions, Delete Actions), two horizontal analytics charts (User Activity Analysis & Module Activity Distribution), and a Table View / Audit Timeline toggle with sortable columns and Retention Policy pruning.',
     rolesSummary: 'Module: Audit Logs · Actions: View, Delete (Retention Prune), Export',
     screenKey: 'auditLogs',
     actions: [
       {
-        action: 'Search & Filter by Branch, Module & Action',
+        action: 'Analyze Activity Charts & Toggle Table / Audit Timeline',
         permission: 'Audit Logs -> View',
         steps:
-          'Search by actor name, action description, IP address, or impacted entity, and filter by Branch Filter, Module dropdown, and Action dropdown. Adjust Page Size (5, 10, 50, 100, All) above the table.',
+          'Inspect top actors and module activity distribution charts, click Login/Create/Update/Delete KPI cards to filter event types, and switch between the sortable Audit Table and chronological Audit Timeline view.',
       },
       {
-        action: 'Inspect Event Telemetry',
-        permission: 'Audit Logs -> View',
-        steps:
-          'View Event ID, Timestamp, Actor, Module, Exact Change Description, IP Address, Device Information, Browser, and Location.',
-      },
-      {
-        action: 'Export Compliance Report & Retention Policy',
+        action: 'Search, Export Compliance Report & Apply Retention Policy',
         permission: 'Audit Logs -> Export / Delete',
         steps:
-          'Click "Export Report" -> As PDF, As Excel, As CSV, or Print for internal/external audits, or apply Retention Policy pruning when authorized.',
+          'Filter by Branch, Module, Action, or keyword, adjust Page Size (5, 10, 25, 50, 100, All), click "Export Report" (PDF, Excel, CSV, Print), or open "Retention Policy" to prune archived entries.',
       },
     ],
   },
   {
     id: 'settings',
     number: '15',
-    title: 'System Configuration & Theme Studio',
-    subtitle: 'Branches, Security/OTP Policies, SMS Gateway, Brand & Sidebar Colors, and Alert Rules',
+    title: 'System Settings & Configuration Studio (8 Clickable Cards)',
+    subtitle: 'Card Launcher Studio, Heading & Card Border Color Controls, 3-Card Inventory Rules & PostgreSQL-Managed Backup',
     overview:
-      'Central administration hub with 5 tabs: Company & Branches, Security & Devices, SMS Gateway, Color & Theme Studio, and Alerts & Rules. (Database Backup & Recovery is intentionally omitted from this console.)',
+      'Unified enterprise administration hub presented as 8 clickable configuration cards—clicking any card highlights and opens its dedicated configuration panel directly below: (1) Company & Branches (Ethiopian SMS Gateway & Branch table), (2) General & Theme (Light/Dark polarity, Primary Color, Page Title & Heading Color, Card Background Color, Card Border Color, Card Display Method, Table Border Color, and Table Header Text Color), (3) Inventory & Alerts (3 separate threshold rule cards), (4) Sales Settings, (5) Purchase Settings, (6) Recipe Settings, (7) Security Settings (OTP & Device Login History), and (8) Audit & Mail (Retention & SMTP Test). PostgreSQL connection settings live in .env and database backup/restore are managed directly at the PostgreSQL layer.',
     rolesSummary: 'Module: Settings · Actions: View, Update',
     screenKey: 'settings',
     actions: [
       {
-        action: 'Company & Branches (Add / Edit / Confirm Delete Branch)',
+        action: 'Clickable 8-Card Settings Launcher, Icon-Matched Card Typography & Theme Control',
         permission: 'Settings -> Update',
         steps:
-          'Update Company Name, Currency, and Tax settings on the left card. On the Multi-Branch Stores card, click "+ Add Branch" or Edit/Delete ("Confirm Delete") on any branch row to manage active stores.',
+          'Across every module in the ERP, KPI and summary cards automatically harmonize each card\'s label and numeric metric color with its category icon color (e.g., green icon with green label & count on Active Users, amber on warnings, blue on stock metrics). In General & Theme, configure Light/Dark polarity, Primary/Button/Sidebar colors, Page Title & Heading Color, Card Background Color, Card Border Color & Method, Table Border Color, and Table Header Text Color.',
       },
       {
-        action: 'Security, OTP Expiry per Role & Active Devices',
+        action: 'Inventory & Alerts (3 Separate Threshold Rule Cards)',
         permission: 'Settings -> Update',
         steps:
-          'Toggle global OTP ON/OFF, set Session Timeout, Login Attempt Limit, Account Lockout Minutes, JWT Expiration, and configure per-role OTP Expiration Minutes with instant Save.',
+          'Configure (1) Stock Health Rules & Threshold Configuration (Near Expiry Days, High-Qty Pre-Expiry Threshold, Repeat Interval Days), (2) Low Stock items Rules & Threshold Configuration (Healthy/Low/Out rules & toggles), and (3) Default Reorder Level for New Products, plus delivery channels (Dashboard, Email, SMS).',
       },
       {
-        action: 'SMS Gateway Configuration',
+        action: 'Sales, Purchase & Recipe Module Governance',
         permission: 'Settings -> Update',
         steps:
-          'Configure Ethiopian SMS provider API endpoint, Sender ID, and credentials used alongside Email for dual-channel OTP delivery.',
+          'Configure default VAT rate, max POS discount %, and Bar Return policy in Sales Settings; GRN verification & selective PR acceptance in Purchase Settings; and default % markup & Manual Override alerts in Recipe Settings.',
       },
       {
-        action: 'Color & Theme Studio (Light/Dark + Sidebar Colors)',
+        action: 'Company, Security, OTP Expiry & Audit / SMTP Mail',
         permission: 'Settings -> Update',
         steps:
-          'Switch Light/Dark Mode and customize Primary Brand & Border Color (#0787F5 default), Background Color, Text Color, Button Color, Sidebar Background Color, and Sidebar Text Color with live preview, then click "Save Configuration".',
-      },
-      {
-        action: 'Alerts & Rules (Stock Health Formulas & Per-Alert Toggles)',
-        permission: 'Settings -> Update',
-        steps:
-          'Review the Stock Health Rules reference (Healthy: Branch Qty > Reorder Level; Low Stock: 0 < Branch Qty <= Reorder Level; Out of Stock: Branch Qty <= 0). Configure Default Reorder Level for New Products (Safety Qty) and Near Expiry Warning Window (Days), and enable or disable each individual alert rule independently (Low Stock Alerts, Out of Stock Alerts, Auto Reorder Trigger, Near Expiry Batch Alerts, Allocation Variance Loss Alerts, Failed Login Security Alerts, Password Expiry Reminders) plus delivery channels (Dashboard, Email, SMS), then click "Save Rules & Thresholds".',
+          'Manage Company profile, TIN, Currency, and Branch directory in Company & Branches; Global/Per-Role OTP expiry & Device Login History in Security; and Audit retention days & live SMTP verification in Audit & Mail.',
       },
     ],
   },
@@ -814,10 +778,10 @@ export const FINISHED_BATCH_LIFECYCLE_STEPS: Array<{
       'Purchasing Officer registers newly purchased materials directly by Material Name, Category, Unit, Cost, and Qty (no product dropdown) as PENDING_VERIFICATION. Inventory Officer confirms receipt in Inventory -> Stock Receive Queue, automatically registering/updating the material in Catalog, adding Branch Warehouse Stock, and re-syncing dependent Recipe ingredient costs.',
   },
   {
-    stage: '1. Raw Material Request (REQ-*)',
+    stage: '1. Multi-Line Raw Material Request (REQ-*)',
     actor: 'Salesperson / Sales Manager',
     systemBehavior:
-      'Once purchased stock is confirmed by Inventory Officer, Salespersons / Sales Managers request raw ingredients (e.g., 1.00 KG Refined Sugar at 110 ETB/KG) in Raw Materials Module -> Requisition Queue. Branch warehouse stock is NOT reduced until approved.',
+      'Once purchased stock is confirmed by Inventory Officer, Salespersons / Sales Managers submit single or multi-line raw ingredient requests (+ Add Raw Material prepends new lines at the top) in Raw Materials Module -> Requisition Queue. Branch warehouse stock is NOT reduced until approved.',
   },
   {
     stage: '2. Approval & Available Raw Material Issue (ALC-2026-2655)',

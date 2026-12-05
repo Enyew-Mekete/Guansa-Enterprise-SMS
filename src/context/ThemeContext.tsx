@@ -6,16 +6,30 @@ export interface ThemeSettings {
   backgroundColor: string;
   textColor: string;
   buttonColor: string;
+  headingColor: string;
+  cardBorderColor: string;
+  cardBorderDisplay: 'hairline' | 'accent' | 'elevated';
+  cardBgColor: string;
+  tableBorderColor: string;
+  tableHeaderTextColor: string;
   sidebarBgColor: string;
   sidebarTextColor: string;
 }
 
+const DEFAULT_PRIMARY = '#2563EB';
+
 const DEFAULT_THEME: ThemeSettings = {
   mode: 'light',
-  primaryColor: '#0787F5',
+  primaryColor: DEFAULT_PRIMARY,
   backgroundColor: '',
   textColor: '',
   buttonColor: '',
+  headingColor: '',
+  cardBorderColor: '',
+  cardBorderDisplay: 'hairline',
+  cardBgColor: '',
+  tableBorderColor: '',
+  tableHeaderTextColor: '',
   sidebarBgColor: '',
   sidebarTextColor: '',
 };
@@ -33,9 +47,14 @@ interface ThemeContextValue {
 
 const ThemeContext = createContext<ThemeContextValue | null>(null);
 
+function normalizePrimary(color?: string): string {
+  if (!color || color.toUpperCase() === '#0787F5') return DEFAULT_PRIMARY;
+  return color;
+}
+
 function hexToRgba(hex: string, alpha: number): string {
   const clean = hex.replace('#', '');
-  if (clean.length !== 6) return `rgba(7, 135, 245, ${alpha})`;
+  if (clean.length !== 6) return `rgba(37, 99, 235, ${alpha})`;
   const r = parseInt(clean.slice(0, 2), 16);
   const g = parseInt(clean.slice(2, 4), 16);
   const b = parseInt(clean.slice(4, 6), 16);
@@ -46,7 +65,14 @@ export const ThemeProvider: React.FC<{children: React.ReactNode}> = ({children})
   const [theme, setTheme] = useState<ThemeSettings>(() => {
     try {
       const saved = localStorage.getItem(STORAGE_KEY);
-      if (saved) return {...DEFAULT_THEME, ...JSON.parse(saved)};
+      if (saved) {
+        const parsed = JSON.parse(saved) as Partial<ThemeSettings>;
+        return {
+          ...DEFAULT_THEME,
+          ...parsed,
+          primaryColor: normalizePrimary(parsed.primaryColor),
+        };
+      }
     } catch {
       // ignore storage errors
     }
@@ -61,11 +87,42 @@ export const ThemeProvider: React.FC<{children: React.ReactNode}> = ({children})
       root.classList.remove('dark');
     }
 
-    const primary = theme.primaryColor || '#0787F5';
+    const primary = normalizePrimary(theme.primaryColor);
     const btn = theme.buttonColor || primary;
+    const heading = theme.headingColor || theme.textColor || primary;
+    const cardBorderLight =
+      theme.cardBorderColor ||
+      (theme.cardBorderDisplay === 'accent' ? hexToRgba(primary, 0.35) : '#E2E8F0');
+    const cardBorderDark =
+      theme.cardBorderColor ||
+      (theme.cardBorderDisplay === 'accent' ? hexToRgba(primary, 0.45) : '#1E293B');
+    const cardBorderWidth =
+      theme.cardBorderDisplay === 'accent' ? '1.5px' : '1px';
+    const cardShadow =
+      theme.cardBorderDisplay === 'elevated'
+        ? '0 10px 25px -5px rgba(15, 23, 42, 0.08), 0 4px 10px -2px rgba(15, 23, 42, 0.04)'
+        : '0 1px 3px 0 rgba(15, 23, 42, 0.05), 0 1px 2px -1px rgba(15, 23, 42, 0.04)';
+    const cardBg = theme.cardBgColor || (theme.mode === 'dark' ? '#0F172A' : '#FFFFFF');
+    const tableBorder =
+      theme.tableBorderColor || (theme.mode === 'dark' ? '#334155' : '#E2E8F0');
+    const tableRowBorder =
+      theme.tableBorderColor || (theme.mode === 'dark' ? '#1E293B' : '#F1F5F9');
+    const tableHeaderText =
+      theme.tableHeaderTextColor ||
+      (theme.mode === 'dark' ? '#CBD5E1' : '#475569');
+
     root.style.setProperty('--brand-primary', primary);
-    root.style.setProperty('--brand-primary-soft', hexToRgba(primary, 0.12));
+    root.style.setProperty('--brand-primary-soft', hexToRgba(primary, 0.1));
     root.style.setProperty('--brand-btn', btn);
+    root.style.setProperty('--brand-heading', heading);
+    root.style.setProperty('--brand-card-border', cardBorderLight);
+    root.style.setProperty('--brand-card-border-dark', cardBorderDark);
+    root.style.setProperty('--erp-card-border-width', cardBorderWidth);
+    root.style.setProperty('--brand-card-bg', cardBg);
+    root.style.setProperty('--brand-card-shadow', cardShadow);
+    root.style.setProperty('--brand-table-border', tableBorder);
+    root.style.setProperty('--brand-table-row-border', tableRowBorder);
+    root.style.setProperty('--brand-table-header-text', tableHeaderText);
     root.style.setProperty('--sidebar-bg', theme.sidebarBgColor || '');
     root.style.setProperty('--sidebar-text', theme.sidebarTextColor || '');
 
@@ -102,10 +159,16 @@ export const ThemeProvider: React.FC<{children: React.ReactNode}> = ({children})
     if (!serverTheme) return;
     setTheme((prev) => ({
       ...prev,
-      primaryColor: serverTheme.primaryColor || prev.primaryColor,
+      primaryColor: normalizePrimary(serverTheme.primaryColor) || prev.primaryColor,
       backgroundColor: serverTheme.backgroundColor ?? prev.backgroundColor,
       textColor: serverTheme.textColor ?? prev.textColor,
       buttonColor: serverTheme.buttonColor ?? prev.buttonColor,
+      headingColor: serverTheme.headingColor ?? prev.headingColor,
+      cardBorderColor: serverTheme.cardBorderColor ?? prev.cardBorderColor,
+      cardBorderDisplay: serverTheme.cardBorderDisplay ?? prev.cardBorderDisplay,
+      cardBgColor: serverTheme.cardBgColor ?? prev.cardBgColor,
+      tableBorderColor: serverTheme.tableBorderColor ?? prev.tableBorderColor,
+      tableHeaderTextColor: serverTheme.tableHeaderTextColor ?? prev.tableHeaderTextColor,
       sidebarBgColor: serverTheme.sidebarBgColor ?? prev.sidebarBgColor,
       sidebarTextColor: serverTheme.sidebarTextColor ?? prev.sidebarTextColor,
     }));

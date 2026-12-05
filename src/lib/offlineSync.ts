@@ -9,7 +9,9 @@ import type {
   ProductBatch,
   PublicUser,
   Purchase,
+  PurchaseRequest,
   Recipe,
+  RecipeProductionRecord,
   Role,
   Sale,
   SalesAllocation,
@@ -36,6 +38,8 @@ export interface BootstrapSnapshot {
   transfers: StockTransfer[];
   requisitions: StockRequisition[];
   allocations: SalesAllocation[];
+  purchaseRequests: PurchaseRequest[];
+  recipeProductions: RecipeProductionRecord[];
   auditLogs: AuditLog[];
   alerts: AlertNotification[];
   config: SystemConfig;
@@ -62,6 +66,14 @@ export function saveCachedSnapshot(data: BootstrapSnapshot): void {
     );
   } catch {
     // ignore quota issues
+  }
+}
+
+export function clearCachedSnapshot(): void {
+  try {
+    localStorage.removeItem(SNAPSHOT_KEY);
+  } catch {
+    // ignore storage errors
   }
 }
 

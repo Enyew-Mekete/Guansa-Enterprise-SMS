@@ -2,6 +2,7 @@
 import express from "express";
 
 // server/db/store.ts
+import { AsyncLocalStorage } from "async_hooks";
 import crypto2 from "crypto";
 import fs2 from "fs";
 import path2 from "path";
@@ -32,6 +33,21 @@ function sanitizePgTarget(rawUrl) {
 function isPlaceholderDatabaseUrl(rawUrl) {
   const lower = rawUrl.toLowerCase();
   return lower.includes("my_password") || lower.includes(":password@localhost") || lower.includes("your_password");
+}
+function isProductionEnv() {
+  return process.env.NODE_ENV === "production" || Boolean(process.env.VERCEL);
+}
+function hasValidPostgresConfig() {
+  const url = getDatabaseUrl();
+  return Boolean(url && !isPlaceholderDatabaseUrl(url));
+}
+function isJsonMigrationAllowed() {
+  return process.env.ALLOW_JSON_MIGRATION === "true";
+}
+function isAutoSeedAllowed() {
+  if (process.env.AUTO_SEED_ON_EMPTY === "true") return true;
+  if (process.env.AUTO_SEED_ON_EMPTY === "false") return false;
+  return !isProductionEnv();
 }
 
 // server/db/migrate.ts
@@ -208,6 +224,9 @@ var POSTGRES_TABLES_DDL = `
     rejected_by TEXT NULL,
     rejected_at TIMESTAMPTZ NULL,
     rejection_reason TEXT NULL,
+    purchase_request_id TEXT NULL,
+    purchase_request_code TEXT NULL,
+    purchase_request_ordered_by TEXT NULL,
     notes TEXT NOT NULL DEFAULT '',
     attachment_name TEXT NULL,
     attachment_data_url TEXT NULL,
@@ -366,7 +385,63 @@ var POSTGRES_TABLES_DDL = `
     title TEXT NOT NULL,
     message TEXT NOT NULL,
     product_id TEXT NULL,
+    branch_id TEXT NULL,
+    batch_id TEXT NULL,
+    last_notified_at TIMESTAMPTZ NULL,
     is_read BOOLEAN NOT NULL DEFAULT FALSE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  );
+
+  CREATE TABLE IF NOT EXISTS gm_purchase_requests (
+    id TEXT PRIMARY KEY,
+    request_code TEXT NOT NULL,
+    product_id TEXT NULL,
+    material_name TEXT NOT NULL,
+    sku TEXT NOT NULL DEFAULT '',
+    category_id TEXT NOT NULL DEFAULT '',
+    branch_id TEXT NOT NULL,
+    requested_qty NUMERIC(14, 4) NOT NULL DEFAULT 0,
+    accepted_total_qty NUMERIC(14, 4) NULL,
+    unit TEXT NOT NULL DEFAULT 'kg',
+    estimated_unit_price NUMERIC(14, 4) NULL,
+    items JSONB NOT NULL DEFAULT '[]'::jsonb,
+    delivery_end_date TEXT NULL,
+    accepted_delivery_date TEXT NULL,
+    notes TEXT NOT NULL DEFAULT '',
+    review_notes TEXT NULL,
+    attachment_name TEXT NULL,
+    attachment_data_url TEXT NULL,
+    status TEXT NOT NULL DEFAULT 'PENDING',
+    requested_by_id TEXT NOT NULL,
+    requested_by_name TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    reviewed_by_id TEXT NULL,
+    reviewed_by_name TEXT NULL,
+    reviewed_at TIMESTAMPTZ NULL,
+    linked_purchase_id TEXT NULL,
+    linked_grn_number TEXT NULL,
+    purchased_by_id TEXT NULL,
+    purchased_by_name TEXT NULL,
+    purchased_at TIMESTAMPTZ NULL,
+    deleted_at TIMESTAMPTZ NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS gm_recipe_productions (
+    id TEXT PRIMARY KEY,
+    production_code TEXT NOT NULL,
+    recipe_id TEXT NOT NULL,
+    recipe_name TEXT NOT NULL,
+    finished_product_id TEXT NOT NULL,
+    finished_product_name TEXT NOT NULL,
+    branch_id TEXT NOT NULL,
+    batches_produced NUMERIC(14, 4) NOT NULL DEFAULT 0,
+    units_produced NUMERIC(14, 4) NOT NULL DEFAULT 0,
+    output_unit TEXT NOT NULL DEFAULT 'Cup',
+    manual_override BOOLEAN NOT NULL DEFAULT FALSE,
+    empty_raw_materials JSONB NOT NULL DEFAULT '[]'::jsonb,
+    warning_message TEXT NULL,
+    actor_id TEXT NOT NULL,
+    actor_name TEXT NOT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
   );
 
@@ -379,6 +454,15 @@ var POSTGRES_TABLES_DDL = `
     theme JSONB NOT NULL,
     notifications JSONB NOT NULL,
     backup JSONB NOT NULL,
+    sales JSONB NULL,
+    purchases JSONB NULL,
+    recipes JSONB NULL,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  );
+
+  CREATE TABLE IF NOT EXISTS gm_app_meta (
+    key TEXT PRIMARY KEY,
+    value JSONB NOT NULL DEFAULT '{}'::jsonb,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
   );
 
@@ -434,7 +518,26 @@ var POSTGRES_TABLES_DDL = `
   ALTER TABLE gm_purchase_items ADD COLUMN IF NOT EXISTS reorder_level NUMERIC(14, 4) NULL;
   ALTER TABLE gm_purchase_items ADD COLUMN IF NOT EXISTS track_expiry BOOLEAN NOT NULL DEFAULT FALSE;
   ALTER TABLE gm_categories ADD COLUMN IF NOT EXISTS category_type TEXT NOT NULL DEFAULT 'PRODUCT';
+  ALTER TABLE gm_purchases ADD COLUMN IF NOT EXISTS purchase_request_id TEXT NULL;
+  ALTER TABLE gm_purchases ADD COLUMN IF NOT EXISTS purchase_request_code TEXT NULL;
+  ALTER TABLE gm_purchases ADD COLUMN IF NOT EXISTS purchase_request_ordered_by TEXT NULL;
+  ALTER TABLE gm_purchase_requests ALTER COLUMN product_id DROP NOT NULL;
+  ALTER TABLE gm_purchase_requests ADD COLUMN IF NOT EXISTS accepted_total_qty NUMERIC(14, 4) NULL;
+  ALTER TABLE gm_purchase_requests ADD COLUMN IF NOT EXISTS items JSONB NOT NULL DEFAULT '[]'::jsonb;
+  ALTER TABLE gm_purchase_requests ADD COLUMN IF NOT EXISTS attachment_name TEXT NULL;
+  ALTER TABLE gm_purchase_requests ADD COLUMN IF NOT EXISTS attachment_data_url TEXT NULL;
+  ALTER TABLE gm_sales ADD COLUMN IF NOT EXISTS returned_amount NUMERIC(14, 2) NOT NULL DEFAULT 0;
+  ALTER TABLE gm_sales ADD COLUMN IF NOT EXISTS returns_history JSONB NOT NULL DEFAULT '[]'::jsonb;
+  ALTER TABLE gm_sale_items ADD COLUMN IF NOT EXISTS returned_qty NUMERIC(14, 4) NOT NULL DEFAULT 0;
+  ALTER TABLE gm_alerts ADD COLUMN IF NOT EXISTS branch_id TEXT NULL;
+  ALTER TABLE gm_alerts ADD COLUMN IF NOT EXISTS batch_id TEXT NULL;
+  ALTER TABLE gm_alerts ADD COLUMN IF NOT EXISTS last_notified_at TIMESTAMPTZ NULL;
+  ALTER TABLE gm_system_config ADD COLUMN IF NOT EXISTS sales JSONB NULL;
+  ALTER TABLE gm_system_config ADD COLUMN IF NOT EXISTS purchases JSONB NULL;
+  ALTER TABLE gm_system_config ADD COLUMN IF NOT EXISTS recipes JSONB NULL;
   CREATE INDEX IF NOT EXISTS idx_gm_purchases_status ON gm_purchases (status);
+  CREATE INDEX IF NOT EXISTS idx_gm_purchase_requests_status ON gm_purchase_requests (status);
+  CREATE INDEX IF NOT EXISTS idx_gm_recipe_productions_created_at ON gm_recipe_productions (created_at DESC);
 `;
 async function ensureRelationalSchema(pool) {
   await pool.query(POSTGRES_TABLES_DDL);
@@ -451,12 +554,49 @@ function toNullableIso(val) {
   if (val instanceof Date) return val.toISOString();
   return String(val);
 }
+async function isDatabaseInitialized(pool) {
+  try {
+    const res = await pool.query(
+      `SELECT EXISTS(SELECT 1 FROM gm_app_meta WHERE key = 'initialized') AS exists;`
+    );
+    return Boolean(res.rows[0]?.exists);
+  } catch {
+    return false;
+  }
+}
+async function markDatabaseInitialized(poolOrClient, source) {
+  await poolOrClient.query(
+    `
+    INSERT INTO gm_app_meta (key, value, updated_at)
+    VALUES ('initialized', $1::jsonb, NOW())
+    ON CONFLICT (key) DO UPDATE SET
+      value = EXCLUDED.value,
+      updated_at = NOW();
+    `,
+    [JSON.stringify({ source, initializedAt: (/* @__PURE__ */ new Date()).toISOString() })]
+  );
+}
 async function hasRelationalData(pool) {
   const res = await pool.query(`
     SELECT (
-      EXISTS(SELECT 1 FROM gm_roles LIMIT 1)
+      EXISTS(SELECT 1 FROM gm_branches LIMIT 1)
+      OR EXISTS(SELECT 1 FROM gm_roles LIMIT 1)
       OR EXISTS(SELECT 1 FROM gm_users LIMIT 1)
+      OR EXISTS(SELECT 1 FROM gm_categories LIMIT 1)
       OR EXISTS(SELECT 1 FROM gm_products LIMIT 1)
+      OR EXISTS(SELECT 1 FROM gm_product_batches LIMIT 1)
+      OR EXISTS(SELECT 1 FROM gm_stock_movements LIMIT 1)
+      OR EXISTS(SELECT 1 FROM gm_recipes LIMIT 1)
+      OR EXISTS(SELECT 1 FROM gm_purchases LIMIT 1)
+      OR EXISTS(SELECT 1 FROM gm_sales LIMIT 1)
+      OR EXISTS(SELECT 1 FROM gm_stock_transfers LIMIT 1)
+      OR EXISTS(SELECT 1 FROM gm_stock_requisitions LIMIT 1)
+      OR EXISTS(SELECT 1 FROM gm_sales_allocations LIMIT 1)
+      OR EXISTS(SELECT 1 FROM gm_purchase_requests LIMIT 1)
+      OR EXISTS(SELECT 1 FROM gm_recipe_productions LIMIT 1)
+      OR EXISTS(SELECT 1 FROM gm_audit_logs LIMIT 1)
+      OR EXISTS(SELECT 1 FROM gm_alerts LIMIT 1)
+      OR EXISTS(SELECT 1 FROM gm_system_config LIMIT 1)
     ) AS has_data;
   `);
   return Boolean(res.rows[0]?.has_data);
@@ -498,6 +638,8 @@ async function loadDatabaseFromPostgres(pool) {
     transfersRes,
     requisitionsRes,
     allocationsRes,
+    purchaseRequestsRes,
+    recipeProductionsRes,
     auditLogsRes,
     alertsRes,
     configRes
@@ -519,6 +661,8 @@ async function loadDatabaseFromPostgres(pool) {
     pool.query("SELECT * FROM gm_stock_transfers ORDER BY created_at DESC"),
     pool.query("SELECT * FROM gm_stock_requisitions ORDER BY created_at DESC"),
     pool.query("SELECT * FROM gm_sales_allocations ORDER BY created_at DESC"),
+    pool.query("SELECT * FROM gm_purchase_requests ORDER BY created_at DESC"),
+    pool.query("SELECT * FROM gm_recipe_productions ORDER BY created_at DESC LIMIT 1000"),
     pool.query("SELECT * FROM gm_audit_logs ORDER BY created_at DESC LIMIT 2000"),
     pool.query("SELECT * FROM gm_alerts ORDER BY created_at DESC LIMIT 300"),
     pool.query(`SELECT * FROM gm_system_config WHERE id = 'primary' LIMIT 1`)
@@ -703,6 +847,9 @@ async function loadDatabaseFromPostgres(pool) {
     rejectedBy: r.rejected_by ?? void 0,
     rejectedAt: toNullableIso(r.rejected_at) ?? void 0,
     rejectionReason: r.rejection_reason ?? void 0,
+    purchaseRequestId: r.purchase_request_id ?? void 0,
+    purchaseRequestCode: r.purchase_request_code ?? void 0,
+    purchaseRequestOrderedBy: r.purchase_request_ordered_by ?? void 0,
     notes: r.notes || "",
     attachmentName: r.attachment_name ?? void 0,
     attachmentDataUrl: r.attachment_data_url ?? void 0,
@@ -716,6 +863,7 @@ async function loadDatabaseFromPostgres(pool) {
     list.push({
       productId: row.product_id,
       quantity: Number(row.quantity ?? 0),
+      returnedQty: Number(row.returned_qty ?? 0),
       unitPrice: Number(row.unit_price ?? 0),
       unitCost: Number(row.unit_cost ?? 0),
       recipeUsed: Boolean(row.recipe_used),
@@ -743,6 +891,8 @@ async function loadDatabaseFromPostgres(pool) {
       tax: Number(r.tax ?? 0),
       totalAmount: Number(r.total_amount ?? 0),
       totalCogs: Number(r.total_cogs ?? 0),
+      returnedAmount: Number(r.returned_amount ?? 0),
+      returns: Array.isArray(r.returns_history) ? r.returns_history : [],
       manualOverride: Boolean(r.manual_override),
       salesPersonId: r.sales_person_id ?? void 0,
       createdBy: r.created_by,
@@ -820,6 +970,57 @@ async function loadDatabaseFromPostgres(pool) {
     closedAt: toNullableIso(r.closed_at),
     notes: r.notes ?? void 0
   }));
+  const purchaseRequests = purchaseRequestsRes.rows.map((r) => ({
+    id: r.id,
+    requestCode: r.request_code,
+    productId: r.product_id ?? void 0,
+    materialName: r.material_name,
+    sku: r.sku || "",
+    categoryId: r.category_id || "",
+    branchId: r.branch_id,
+    requestedQty: Number(r.requested_qty ?? 0),
+    acceptedTotalQty: r.accepted_total_qty !== null && r.accepted_total_qty !== void 0 ? Number(r.accepted_total_qty) : void 0,
+    unit: r.unit || "kg",
+    estimatedUnitPrice: r.estimated_unit_price !== null && r.estimated_unit_price !== void 0 ? Number(r.estimated_unit_price) : void 0,
+    items: Array.isArray(r.items) ? r.items : [],
+    deliveryEndDate: r.delivery_end_date ?? void 0,
+    acceptedDeliveryDate: r.accepted_delivery_date ?? void 0,
+    notes: r.notes || "",
+    reviewNotes: r.review_notes ?? void 0,
+    attachmentName: r.attachment_name ?? void 0,
+    attachmentDataUrl: r.attachment_data_url ?? void 0,
+    status: r.status,
+    requestedById: r.requested_by_id,
+    requestedByName: r.requested_by_name,
+    createdAt: toIso(r.created_at),
+    reviewedById: r.reviewed_by_id ?? void 0,
+    reviewedByName: r.reviewed_by_name ?? void 0,
+    reviewedAt: toNullableIso(r.reviewed_at) ?? void 0,
+    linkedPurchaseId: r.linked_purchase_id ?? void 0,
+    linkedGrnNumber: r.linked_grn_number ?? void 0,
+    purchasedById: r.purchased_by_id ?? void 0,
+    purchasedByName: r.purchased_by_name ?? void 0,
+    purchasedAt: toNullableIso(r.purchased_at) ?? void 0,
+    deletedAt: toNullableIso(r.deleted_at)
+  }));
+  const recipeProductions = recipeProductionsRes.rows.map((r) => ({
+    id: r.id,
+    productionCode: r.production_code,
+    recipeId: r.recipe_id,
+    recipeName: r.recipe_name,
+    finishedProductId: r.finished_product_id,
+    finishedProductName: r.finished_product_name,
+    branchId: r.branch_id,
+    batchesProduced: Number(r.batches_produced ?? 0),
+    unitsProduced: Number(r.units_produced ?? 0),
+    outputUnit: r.output_unit || "Cup",
+    manualOverride: Boolean(r.manual_override),
+    emptyRawMaterials: Array.isArray(r.empty_raw_materials) ? r.empty_raw_materials : [],
+    warningMessage: r.warning_message ?? void 0,
+    actorId: r.actor_id,
+    actorName: r.actor_name,
+    createdAt: toIso(r.created_at)
+  }));
   const auditLogs = auditLogsRes.rows.map((r) => ({
     id: r.id,
     eventId: r.event_id,
@@ -843,19 +1044,117 @@ async function loadDatabaseFromPostgres(pool) {
     title: r.title,
     message: r.message,
     productId: r.product_id ?? void 0,
+    branchId: r.branch_id ?? void 0,
+    batchId: r.batch_id ?? void 0,
+    lastNotifiedAt: toNullableIso(r.last_notified_at) ?? void 0,
     isRead: Boolean(r.is_read),
     createdAt: toIso(r.created_at)
   }));
+  const defaultConfig = {
+    company: {
+      name: "Guansa Ma'ed",
+      tagline: "Enterprise Stock & Recipe Management",
+      tin: "",
+      phone: "",
+      email: "",
+      address: "",
+      currency: "ETB"
+    },
+    smtp: {
+      host: "smtp.gmail.com",
+      port: 465,
+      user: "",
+      pass: "",
+      from: "",
+      enabled: false
+    },
+    sms: {
+      enabled: false,
+      providerName: "Ethiopian SMS Gateway",
+      apiUrl: "",
+      apiKey: "",
+      senderId: "GUANSAMAED"
+    },
+    security: {
+      globalOtpEnabled: false,
+      otpExpirationMinutes: 5,
+      sessionTimeoutMinutes: 60,
+      jwtExpirationHours: 12,
+      maxLoginAttempts: 5,
+      lockoutMinutes: 15,
+      twoFactorEnforced: false,
+      auditRetentionDays: 365,
+      passwordPolicy: {
+        minLength: 8,
+        requireUppercase: true,
+        requireNumber: true,
+        requireSpecial: true,
+        expiryDays: 90
+      }
+    },
+    theme: {
+      mode: "light",
+      primaryColor: "#2563EB",
+      backgroundColor: "#F8FAFC",
+      textColor: "#0F172A",
+      buttonColor: "#2563EB"
+    },
+    notifications: {
+      dashboardAlerts: true,
+      emailAlerts: true,
+      smsAlerts: true,
+      nearExpiryDays: 14,
+      autoReorderTrigger: true,
+      lowStockAlerts: true,
+      outOfStockAlerts: true,
+      nearExpiryAlerts: true,
+      lossVarianceAlerts: true,
+      failedLoginAlerts: true,
+      passwordExpiryAlerts: true,
+      defaultReorderLevel: 10,
+      highStockExpiryAlerts: true,
+      highStockExpiryThreshold: 100,
+      highStockExpiryIntervalDays: 2
+    },
+    backup: {
+      autoBackupEnabled: false,
+      frequency: "DAILY",
+      lastBackupAt: ""
+    },
+    sales: {
+      defaultVatRate: 15,
+      allowPosDiscount: true,
+      maxDiscountPercent: 50,
+      allowReturns: true,
+      requireReturnReason: true,
+      autoPrintReceipt: false
+    },
+    purchases: {
+      requireApprovalForGrn: true,
+      defaultLeadTimeDays: 3,
+      autoSyncRecipeCostOnGrn: true,
+      allowPartialPrApproval: true
+    },
+    recipes: {
+      defaultMarkupPercent: 30,
+      autoSuggestSellingPrice: true,
+      allowManualOverrideAlert: true,
+      defaultYieldUnit: "Portion"
+    }
+  };
   const cfgRow = configRes.rows[0];
   const config = cfgRow ? {
-    company: cfgRow.company,
-    smtp: cfgRow.smtp,
-    sms: cfgRow.sms,
-    security: cfgRow.security,
-    theme: cfgRow.theme,
-    notifications: cfgRow.notifications,
-    backup: cfgRow.backup
-  } : void 0;
+    company: cfgRow.company || defaultConfig.company,
+    smtp: cfgRow.smtp || defaultConfig.smtp,
+    sms: cfgRow.sms || defaultConfig.sms,
+    security: cfgRow.security || defaultConfig.security,
+    theme: cfgRow.theme || defaultConfig.theme,
+    notifications: cfgRow.notifications || defaultConfig.notifications,
+    backup: cfgRow.backup || defaultConfig.backup,
+    ...cfgRow.sales ? { sales: cfgRow.sales } : {},
+    ...cfgRow.purchases ? { purchases: cfgRow.purchases } : {},
+    ...cfgRow.recipes ? { recipes: cfgRow.recipes } : {}
+  } : defaultConfig;
   return {
     branches,
     roles,
@@ -871,10 +1170,65 @@ async function loadDatabaseFromPostgres(pool) {
     transfers,
     requisitions,
     allocations,
+    purchaseRequests,
+    recipeProductions,
     auditLogs,
     alerts,
     config
   };
+}
+function deepEqual(a, b) {
+  if (Object.is(a, b)) return true;
+  if (a === null || b === null || typeof a !== typeof b) return false;
+  if (typeof a !== "object") return false;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) {
+      if (!deepEqual(a[i], b[i])) return false;
+    }
+    return true;
+  }
+  const recA = a;
+  const recB = b;
+  const keysA = Object.keys(recA).filter((k) => recA[k] !== void 0);
+  const keysB = Object.keys(recB).filter((k) => recB[k] !== void 0);
+  if (keysA.length !== keysB.length) return false;
+  for (const k of keysA) {
+    if (!Object.prototype.hasOwnProperty.call(recB, k) || !deepEqual(recA[k], recB[k])) {
+      return false;
+    }
+  }
+  return true;
+}
+function computeTableDiff(baselineRows, currentRows, fullReplace = false) {
+  const current = currentRows || [];
+  if (!baselineRows || fullReplace) {
+    return { upserts: current, deleteIds: [] };
+  }
+  const baseById = /* @__PURE__ */ new Map();
+  for (const row of baselineRows) {
+    baseById.set(row.id, row);
+  }
+  const curById = /* @__PURE__ */ new Map();
+  const upserts = [];
+  for (const row of current) {
+    curById.set(row.id, row);
+    const prev = baseById.get(row.id);
+    if (!prev || !deepEqual(prev, row)) {
+      upserts.push(row);
+    }
+  }
+  const deleteIds = [];
+  for (const id of baseById.keys()) {
+    if (!curById.has(id)) {
+      deleteIds.push(id);
+    }
+  }
+  return { upserts, deleteIds };
+}
+async function deleteIdsFromTable(client, table, ids) {
+  if (ids.length === 0) return;
+  await client.query(`DELETE FROM ${table} WHERE id = ANY($1::text[])`, [ids]);
 }
 async function pruneMissingIds(client, table, ids) {
   if (ids.length === 0) {
@@ -883,11 +1237,53 @@ async function pruneMissingIds(client, table, ids) {
     await client.query(`DELETE FROM ${table} WHERE id <> ALL($1::text[])`, [ids]);
   }
 }
-async function syncDatabaseToPostgres(pool, db) {
+async function syncDatabaseToPostgres(pool, db, options) {
+  const baseline = options?.baseline;
+  const fullReplace = Boolean(options?.fullReplace);
+  const branchesDiff = computeTableDiff(baseline?.branches, db.branches, fullReplace);
+  const rolesDiff = computeTableDiff(baseline?.roles, db.roles, fullReplace);
+  const usersDiff = computeTableDiff(baseline?.users, db.users, fullReplace);
+  const sessionsDiff = computeTableDiff(
+    baseline?.deviceSessions,
+    db.deviceSessions?.slice(0, 200),
+    fullReplace
+  );
+  const categoriesDiff = computeTableDiff(baseline?.categories, db.categories, fullReplace);
+  const productsDiff = computeTableDiff(baseline?.products, db.products, fullReplace);
+  const batchesDiff = computeTableDiff(baseline?.batches, db.batches, fullReplace);
+  const movementsDiff = computeTableDiff(
+    baseline?.movements,
+    db.movements?.slice(0, 1e3),
+    fullReplace
+  );
+  const recipesDiff = computeTableDiff(baseline?.recipes, db.recipes, fullReplace);
+  const purchasesDiff = computeTableDiff(baseline?.purchases, db.purchases, fullReplace);
+  const salesDiff = computeTableDiff(baseline?.sales, db.sales, fullReplace);
+  const transfersDiff = computeTableDiff(baseline?.transfers, db.transfers, fullReplace);
+  const requisitionsDiff = computeTableDiff(baseline?.requisitions, db.requisitions, fullReplace);
+  const allocationsDiff = computeTableDiff(baseline?.allocations, db.allocations, fullReplace);
+  const purchaseRequestsDiff = computeTableDiff(
+    baseline?.purchaseRequests,
+    db.purchaseRequests,
+    fullReplace
+  );
+  const recipeProductionsDiff = computeTableDiff(
+    baseline?.recipeProductions,
+    db.recipeProductions?.slice(0, 1e3),
+    fullReplace
+  );
+  const auditLogsDiff = computeTableDiff(
+    baseline?.auditLogs,
+    db.auditLogs?.slice(0, 2e3),
+    fullReplace
+  );
+  const alertsDiff = computeTableDiff(baseline?.alerts, db.alerts?.slice(0, 300), fullReplace);
+  const configChanged = Boolean(db.config) && (!baseline?.config || fullReplace || !deepEqual(baseline.config, db.config));
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
-    for (const b of db.branches) {
+    await client.query("SELECT pg_advisory_xact_lock(749283104)");
+    for (const b of branchesDiff.upserts) {
       await client.query(
         `
         INSERT INTO gm_branches (id, name, code, location, phone, is_main, status, created_at, deleted_at)
@@ -904,7 +1300,7 @@ async function syncDatabaseToPostgres(pool, db) {
         [b.id, b.name, b.code, b.location || "", b.phone || "", b.isMain, b.status, b.createdAt, b.deletedAt]
       );
     }
-    for (const r of db.roles) {
+    for (const r of rolesDiff.upserts) {
       await client.query(
         `
         INSERT INTO gm_roles (id, name, description, is_system, otp_expiration_minutes, permissions, created_at, updated_at, deleted_at)
@@ -931,7 +1327,7 @@ async function syncDatabaseToPostgres(pool, db) {
         ]
       );
     }
-    for (const u of db.users) {
+    for (const u of usersDiff.upserts) {
       await client.query(
         `
         INSERT INTO gm_users (
@@ -986,8 +1382,7 @@ async function syncDatabaseToPostgres(pool, db) {
         ]
       );
     }
-    const recentSessions = db.deviceSessions.slice(0, 200);
-    for (const s of recentSessions) {
+    for (const s of sessionsDiff.upserts) {
       await client.query(
         `
         INSERT INTO gm_device_sessions (id, user_id, username, ip_address, device, browser, location, status, login_at)
@@ -999,12 +1394,7 @@ async function syncDatabaseToPostgres(pool, db) {
         [s.id, s.userId, s.username, s.ipAddress, s.device, s.browser, s.location, s.status, s.loginAt]
       );
     }
-    await pruneMissingIds(
-      client,
-      "gm_device_sessions",
-      recentSessions.map((s) => s.id)
-    );
-    for (const c of db.categories) {
+    for (const c of categoriesDiff.upserts) {
       await client.query(
         `
         INSERT INTO gm_categories (id, name, description, category_type, parent_id, status, created_at, deleted_at)
@@ -1029,7 +1419,7 @@ async function syncDatabaseToPostgres(pool, db) {
         ]
       );
     }
-    for (const p of db.products) {
+    for (const p of productsDiff.upserts) {
       await client.query(
         `
         INSERT INTO gm_products (
@@ -1082,12 +1472,15 @@ async function syncDatabaseToPostgres(pool, db) {
         ]
       );
     }
-    for (const b of db.batches) {
+    for (const b of batchesDiff.upserts) {
       await client.query(
         `
         INSERT INTO gm_product_batches (id, product_id, branch_id, batch_number, quantity, unit_cost, received_at, expiry_date, deleted_at)
         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
         ON CONFLICT (id) DO UPDATE SET
+          product_id = EXCLUDED.product_id,
+          branch_id = EXCLUDED.branch_id,
+          batch_number = EXCLUDED.batch_number,
           quantity = EXCLUDED.quantity,
           unit_cost = EXCLUDED.unit_cost,
           expiry_date = EXCLUDED.expiry_date,
@@ -1096,8 +1489,7 @@ async function syncDatabaseToPostgres(pool, db) {
         [b.id, b.productId, b.branchId, b.batchNumber, b.quantity, b.unitCost, b.receivedAt, b.expiryDate ?? null, b.deletedAt]
       );
     }
-    const recentMovements = db.movements.slice(0, 1e3);
-    for (const m of recentMovements) {
+    for (const m of movementsDiff.upserts) {
       await client.query(
         `
         INSERT INTO gm_stock_movements (id, product_id, branch_id, type, reason, quantity, balance_after, reference, batch_number, actor_id, actor_name, created_at)
@@ -1120,7 +1512,7 @@ async function syncDatabaseToPostgres(pool, db) {
         ]
       );
     }
-    for (const rec of db.recipes) {
+    for (const rec of recipesDiff.upserts) {
       await client.query(
         `
         INSERT INTO gm_recipes (
@@ -1172,16 +1564,17 @@ async function syncDatabaseToPostgres(pool, db) {
         );
       }
     }
-    for (const pur of db.purchases) {
+    for (const pur of purchasesDiff.upserts) {
       await client.query(
         `
         INSERT INTO gm_purchases (
           id, grn_number, supplier_name, branch_id, total_amount, status, purchase_date,
           verified_by_id, verified_by, verified_at, confirmed_by_id, confirmed_by, confirmed_at,
           rejected_by_id, rejected_by, rejected_at, rejection_reason,
+          purchase_request_id, purchase_request_code, purchase_request_ordered_by,
           notes, attachment_name, attachment_data_url, created_by, created_at, deleted_at
         )
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26)
         ON CONFLICT (id) DO UPDATE SET
           supplier_name = EXCLUDED.supplier_name,
           branch_id = EXCLUDED.branch_id,
@@ -1198,6 +1591,9 @@ async function syncDatabaseToPostgres(pool, db) {
           rejected_by = EXCLUDED.rejected_by,
           rejected_at = EXCLUDED.rejected_at,
           rejection_reason = EXCLUDED.rejection_reason,
+          purchase_request_id = EXCLUDED.purchase_request_id,
+          purchase_request_code = EXCLUDED.purchase_request_code,
+          purchase_request_ordered_by = EXCLUDED.purchase_request_ordered_by,
           notes = EXCLUDED.notes,
           attachment_name = EXCLUDED.attachment_name,
           attachment_data_url = EXCLUDED.attachment_data_url,
@@ -1221,6 +1617,9 @@ async function syncDatabaseToPostgres(pool, db) {
           pur.rejectedBy ?? null,
           pur.rejectedAt ?? null,
           pur.rejectionReason ?? null,
+          pur.purchaseRequestId ?? null,
+          pur.purchaseRequestCode ?? null,
+          pur.purchaseRequestOrderedBy ?? null,
           pur.notes || "",
           pur.attachmentName ?? null,
           pur.attachmentDataUrl ?? null,
@@ -1263,7 +1662,7 @@ async function syncDatabaseToPostgres(pool, db) {
         );
       }
     }
-    for (const s of db.sales) {
+    for (const s of salesDiff.upserts) {
       const resolvedDiscountAmount = s.discountAmount ?? s.discount ?? 0;
       const resolvedDiscountType = s.discountType || "FIXED";
       const resolvedDiscountValue = s.discountValue ?? resolvedDiscountAmount;
@@ -1272,10 +1671,10 @@ async function syncDatabaseToPostgres(pool, db) {
         INSERT INTO gm_sales (
           id, invoice_number, customer_name, branch_id, payment_method, subtotal,
           discount_type, discount_value, discount_amount, discount,
-          tax, total_amount, total_cogs, manual_override, sales_person_id,
-          created_by, created_at, deleted_at
+          tax, total_amount, total_cogs, returned_amount, returns_history,
+          manual_override, sales_person_id, created_by, created_at, deleted_at
         )
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15::jsonb,$16,$17,$18,$19,$20)
         ON CONFLICT (id) DO UPDATE SET
           customer_name = EXCLUDED.customer_name,
           branch_id = EXCLUDED.branch_id,
@@ -1288,6 +1687,8 @@ async function syncDatabaseToPostgres(pool, db) {
           tax = EXCLUDED.tax,
           total_amount = EXCLUDED.total_amount,
           total_cogs = EXCLUDED.total_cogs,
+          returned_amount = EXCLUDED.returned_amount,
+          returns_history = EXCLUDED.returns_history,
           manual_override = EXCLUDED.manual_override,
           sales_person_id = EXCLUDED.sales_person_id,
           deleted_at = EXCLUDED.deleted_at;
@@ -1306,6 +1707,8 @@ async function syncDatabaseToPostgres(pool, db) {
           s.tax,
           s.totalAmount,
           s.totalCogs,
+          s.returnedAmount ?? 0,
+          JSON.stringify(s.returns || []),
           s.manualOverride,
           s.salesPersonId ?? null,
           s.createdBy,
@@ -1318,8 +1721,8 @@ async function syncDatabaseToPostgres(pool, db) {
         const item = s.items[idx];
         await client.query(
           `
-          INSERT INTO gm_sale_items (id, sale_id, line_index, product_id, quantity, unit_price, unit_cost, recipe_used, recipe_deductions)
-          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb);
+          INSERT INTO gm_sale_items (id, sale_id, line_index, product_id, quantity, returned_qty, unit_price, unit_cost, recipe_used, recipe_deductions)
+          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb);
           `,
           [
             `${s.id}-item-${idx}`,
@@ -1327,6 +1730,7 @@ async function syncDatabaseToPostgres(pool, db) {
             idx,
             item.productId,
             item.quantity,
+            item.returnedQty ?? 0,
             item.unitPrice,
             item.unitCost,
             Boolean(item.recipeUsed),
@@ -1335,7 +1739,7 @@ async function syncDatabaseToPostgres(pool, db) {
         );
       }
     }
-    for (const t of db.transfers) {
+    for (const t of transfersDiff.upserts) {
       await client.query(
         `
         INSERT INTO gm_stock_transfers (id, transfer_code, from_branch_id, to_branch_id, product_id, quantity, notes, status, created_by, created_at, deleted_at)
@@ -1347,7 +1751,7 @@ async function syncDatabaseToPostgres(pool, db) {
         [t.id, t.transferCode, t.fromBranchId, t.toBranchId, t.productId, t.quantity, t.notes || "", t.status, t.createdBy, t.createdAt, t.deletedAt]
       );
     }
-    for (const req of db.requisitions || []) {
+    for (const req of requisitionsDiff.upserts) {
       await client.query(
         `
         INSERT INTO gm_stock_requisitions (
@@ -1409,7 +1813,7 @@ async function syncDatabaseToPostgres(pool, db) {
         ]
       );
     }
-    for (const a of db.allocations || []) {
+    for (const a of allocationsDiff.upserts) {
       await client.query(
         `
         INSERT INTO gm_sales_allocations (
@@ -1474,8 +1878,114 @@ async function syncDatabaseToPostgres(pool, db) {
         ]
       );
     }
-    const auditSlice = db.auditLogs.slice(0, 2e3);
-    for (const log of auditSlice) {
+    for (const pr of purchaseRequestsDiff.upserts) {
+      await client.query(
+        `
+        INSERT INTO gm_purchase_requests (
+          id, request_code, product_id, material_name, sku, category_id, branch_id,
+          requested_qty, accepted_total_qty, unit, estimated_unit_price, items,
+          delivery_end_date, accepted_delivery_date,
+          notes, review_notes, attachment_name, attachment_data_url,
+          status, requested_by_id, requested_by_name, created_at,
+          reviewed_by_id, reviewed_by_name, reviewed_at, linked_purchase_id, linked_grn_number,
+          purchased_by_id, purchased_by_name, purchased_at, deleted_at
+        )
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31)
+        ON CONFLICT (id) DO UPDATE SET
+          product_id = EXCLUDED.product_id,
+          material_name = EXCLUDED.material_name,
+          sku = EXCLUDED.sku,
+          category_id = EXCLUDED.category_id,
+          branch_id = EXCLUDED.branch_id,
+          requested_qty = EXCLUDED.requested_qty,
+          accepted_total_qty = EXCLUDED.accepted_total_qty,
+          unit = EXCLUDED.unit,
+          estimated_unit_price = EXCLUDED.estimated_unit_price,
+          items = EXCLUDED.items,
+          delivery_end_date = EXCLUDED.delivery_end_date,
+          accepted_delivery_date = EXCLUDED.accepted_delivery_date,
+          notes = EXCLUDED.notes,
+          review_notes = EXCLUDED.review_notes,
+          attachment_name = EXCLUDED.attachment_name,
+          attachment_data_url = EXCLUDED.attachment_data_url,
+          status = EXCLUDED.status,
+          reviewed_by_id = EXCLUDED.reviewed_by_id,
+          reviewed_by_name = EXCLUDED.reviewed_by_name,
+          reviewed_at = EXCLUDED.reviewed_at,
+          linked_purchase_id = EXCLUDED.linked_purchase_id,
+          linked_grn_number = EXCLUDED.linked_grn_number,
+          purchased_by_id = EXCLUDED.purchased_by_id,
+          purchased_by_name = EXCLUDED.purchased_by_name,
+          purchased_at = EXCLUDED.purchased_at,
+          deleted_at = EXCLUDED.deleted_at;
+        `,
+        [
+          pr.id,
+          pr.requestCode,
+          pr.productId ?? null,
+          pr.materialName,
+          pr.sku || "",
+          pr.categoryId || "",
+          pr.branchId,
+          pr.requestedQty,
+          pr.acceptedTotalQty ?? null,
+          pr.unit,
+          pr.estimatedUnitPrice ?? null,
+          JSON.stringify(pr.items || []),
+          pr.deliveryEndDate ?? null,
+          pr.acceptedDeliveryDate ?? null,
+          pr.notes || "",
+          pr.reviewNotes ?? null,
+          pr.attachmentName ?? null,
+          pr.attachmentDataUrl ?? null,
+          pr.status,
+          pr.requestedById,
+          pr.requestedByName,
+          pr.createdAt,
+          pr.reviewedById ?? null,
+          pr.reviewedByName ?? null,
+          pr.reviewedAt ?? null,
+          pr.linkedPurchaseId ?? null,
+          pr.linkedGrnNumber ?? null,
+          pr.purchasedById ?? null,
+          pr.purchasedByName ?? null,
+          pr.purchasedAt ?? null,
+          pr.deletedAt
+        ]
+      );
+    }
+    for (const rp of recipeProductionsDiff.upserts) {
+      await client.query(
+        `
+        INSERT INTO gm_recipe_productions (
+          id, production_code, recipe_id, recipe_name, finished_product_id, finished_product_name,
+          branch_id, batches_produced, units_produced, output_unit, manual_override,
+          empty_raw_materials, warning_message, actor_id, actor_name, created_at
+        )
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13,$14,$15,$16)
+        ON CONFLICT (id) DO NOTHING;
+        `,
+        [
+          rp.id,
+          rp.productionCode,
+          rp.recipeId,
+          rp.recipeName,
+          rp.finishedProductId,
+          rp.finishedProductName,
+          rp.branchId,
+          rp.batchesProduced,
+          rp.unitsProduced,
+          rp.outputUnit,
+          rp.manualOverride,
+          JSON.stringify(rp.emptyRawMaterials || []),
+          rp.warningMessage ?? null,
+          rp.actorId,
+          rp.actorName,
+          rp.createdAt
+        ]
+      );
+    }
+    for (const log of auditLogsDiff.upserts) {
       await client.query(
         `
         INSERT INTO gm_audit_logs (
@@ -1503,34 +2013,37 @@ async function syncDatabaseToPostgres(pool, db) {
         ]
       );
     }
-    await pruneMissingIds(
-      client,
-      "gm_audit_logs",
-      auditSlice.map((l) => l.id)
-    );
-    const alertSlice = db.alerts.slice(0, 300);
-    for (const alt of alertSlice) {
+    for (const alt of alertsDiff.upserts) {
       await client.query(
         `
-        INSERT INTO gm_alerts (id, type, severity, title, message, product_id, is_read, created_at)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+        INSERT INTO gm_alerts (id, type, severity, title, message, product_id, branch_id, batch_id, last_notified_at, is_read, created_at)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
         ON CONFLICT (id) DO UPDATE SET
           is_read = EXCLUDED.is_read,
-          message = EXCLUDED.message;
+          message = EXCLUDED.message,
+          title = EXCLUDED.title,
+          last_notified_at = EXCLUDED.last_notified_at;
         `,
-        [alt.id, alt.type, alt.severity, alt.title, alt.message, alt.productId ?? null, alt.isRead, alt.createdAt]
+        [
+          alt.id,
+          alt.type,
+          alt.severity,
+          alt.title,
+          alt.message,
+          alt.productId ?? null,
+          alt.branchId ?? null,
+          alt.batchId ?? null,
+          alt.lastNotifiedAt ?? null,
+          alt.isRead,
+          alt.createdAt
+        ]
       );
     }
-    await pruneMissingIds(
-      client,
-      "gm_alerts",
-      alertSlice.map((a) => a.id)
-    );
-    if (db.config) {
+    if (configChanged && db.config) {
       await client.query(
         `
-        INSERT INTO gm_system_config (id, company, smtp, sms, security, theme, notifications, backup, updated_at)
-        VALUES ('primary', $1::jsonb, $2::jsonb, $3::jsonb, $4::jsonb, $5::jsonb, $6::jsonb, $7::jsonb, NOW())
+        INSERT INTO gm_system_config (id, company, smtp, sms, security, theme, notifications, backup, sales, purchases, recipes, updated_at)
+        VALUES ('primary', $1::jsonb, $2::jsonb, $3::jsonb, $4::jsonb, $5::jsonb, $6::jsonb, $7::jsonb, $8::jsonb, $9::jsonb, $10::jsonb, NOW())
         ON CONFLICT (id) DO UPDATE SET
           company = EXCLUDED.company,
           smtp = EXCLUDED.smtp,
@@ -1539,6 +2052,9 @@ async function syncDatabaseToPostgres(pool, db) {
           theme = EXCLUDED.theme,
           notifications = EXCLUDED.notifications,
           backup = EXCLUDED.backup,
+          sales = EXCLUDED.sales,
+          purchases = EXCLUDED.purchases,
+          recipes = EXCLUDED.recipes,
           updated_at = NOW();
         `,
         [
@@ -1548,9 +2064,76 @@ async function syncDatabaseToPostgres(pool, db) {
           JSON.stringify(db.config.security),
           JSON.stringify(db.config.theme),
           JSON.stringify(db.config.notifications),
-          JSON.stringify(db.config.backup)
+          JSON.stringify(db.config.backup),
+          JSON.stringify(db.config.sales || null),
+          JSON.stringify(db.config.purchases || null),
+          JSON.stringify(db.config.recipes || null)
         ]
       );
+    }
+    if (fullReplace) {
+      await pruneMissingIds(client, "gm_alerts", (db.alerts || []).map((a) => a.id));
+      await pruneMissingIds(client, "gm_audit_logs", (db.auditLogs || []).map((l) => l.id));
+      await pruneMissingIds(
+        client,
+        "gm_recipe_productions",
+        (db.recipeProductions || []).map((rp) => rp.id)
+      );
+      await pruneMissingIds(
+        client,
+        "gm_purchase_requests",
+        (db.purchaseRequests || []).map((pr) => pr.id)
+      );
+      await pruneMissingIds(
+        client,
+        "gm_sales_allocations",
+        (db.allocations || []).map((a) => a.id)
+      );
+      await pruneMissingIds(
+        client,
+        "gm_stock_requisitions",
+        (db.requisitions || []).map((r) => r.id)
+      );
+      await pruneMissingIds(client, "gm_stock_transfers", (db.transfers || []).map((t) => t.id));
+      await pruneMissingIds(client, "gm_sales", (db.sales || []).map((s) => s.id));
+      await pruneMissingIds(client, "gm_purchases", (db.purchases || []).map((p) => p.id));
+      await pruneMissingIds(client, "gm_recipes", (db.recipes || []).map((r) => r.id));
+      await pruneMissingIds(client, "gm_stock_movements", (db.movements || []).map((m) => m.id));
+      await pruneMissingIds(client, "gm_product_batches", (db.batches || []).map((b) => b.id));
+      await pruneMissingIds(client, "gm_products", (db.products || []).map((p) => p.id));
+      await pruneMissingIds(client, "gm_categories", (db.categories || []).map((c) => c.id));
+      await pruneMissingIds(
+        client,
+        "gm_device_sessions",
+        (db.deviceSessions || []).map((s) => s.id)
+      );
+      await pruneMissingIds(client, "gm_users", (db.users || []).map((u) => u.id));
+      await pruneMissingIds(client, "gm_roles", (db.roles || []).map((r) => r.id));
+      await pruneMissingIds(client, "gm_branches", (db.branches || []).map((b) => b.id));
+    } else if (baseline) {
+      await deleteIdsFromTable(client, "gm_alerts", alertsDiff.deleteIds);
+      await deleteIdsFromTable(client, "gm_audit_logs", auditLogsDiff.deleteIds);
+      await deleteIdsFromTable(client, "gm_recipe_productions", recipeProductionsDiff.deleteIds);
+      await deleteIdsFromTable(client, "gm_purchase_requests", purchaseRequestsDiff.deleteIds);
+      await deleteIdsFromTable(client, "gm_sales_allocations", allocationsDiff.deleteIds);
+      await deleteIdsFromTable(client, "gm_stock_requisitions", requisitionsDiff.deleteIds);
+      await deleteIdsFromTable(client, "gm_stock_transfers", transfersDiff.deleteIds);
+      await deleteIdsFromTable(client, "gm_sales", salesDiff.deleteIds);
+      await deleteIdsFromTable(client, "gm_purchases", purchasesDiff.deleteIds);
+      await deleteIdsFromTable(client, "gm_recipes", recipesDiff.deleteIds);
+      await deleteIdsFromTable(client, "gm_stock_movements", movementsDiff.deleteIds);
+      await deleteIdsFromTable(client, "gm_product_batches", batchesDiff.deleteIds);
+      await deleteIdsFromTable(client, "gm_products", productsDiff.deleteIds);
+      await deleteIdsFromTable(client, "gm_categories", categoriesDiff.deleteIds);
+      await deleteIdsFromTable(client, "gm_device_sessions", sessionsDiff.deleteIds);
+      await deleteIdsFromTable(client, "gm_users", usersDiff.deleteIds);
+      await deleteIdsFromTable(client, "gm_roles", rolesDiff.deleteIds);
+      await deleteIdsFromTable(client, "gm_branches", branchesDiff.deleteIds);
+    }
+    if (options?.auditPruneCutoff) {
+      await client.query(`DELETE FROM gm_audit_logs WHERE created_at < $1`, [
+        options.auditPruneCutoff
+      ]);
     }
     await client.query("COMMIT");
   } catch (err) {
@@ -3114,7 +3697,7 @@ function createSeedDatabase() {
     },
     theme: {
       mode: "light",
-      primaryColor: "#0787F5",
+      primaryColor: "#2563EB",
       backgroundColor: "",
       textColor: "",
       buttonColor: "",
@@ -3133,12 +3716,35 @@ function createSeedDatabase() {
       lossVarianceAlerts: true,
       failedLoginAlerts: true,
       passwordExpiryAlerts: true,
-      defaultReorderLevel: 10
+      defaultReorderLevel: 10,
+      highStockExpiryAlerts: true,
+      highStockExpiryThreshold: 100,
+      highStockExpiryIntervalDays: 2
     },
     backup: {
       autoBackupEnabled: true,
       frequency: "DAILY",
       lastBackupAt: iso(1)
+    },
+    sales: {
+      defaultVatRate: 15,
+      allowPosDiscount: true,
+      maxDiscountPercent: 50,
+      allowReturns: true,
+      requireReturnReason: true,
+      autoPrintReceipt: false
+    },
+    purchases: {
+      requireApprovalForGrn: true,
+      defaultLeadTimeDays: 3,
+      autoSyncRecipeCostOnGrn: true,
+      allowPartialPrApproval: true
+    },
+    recipes: {
+      defaultMarkupPercent: 30,
+      autoSuggestSellingPrice: true,
+      allowManualOverrideAlert: true,
+      defaultYieldUnit: "Portion"
     }
   };
   return {
@@ -3156,76 +3762,12 @@ function createSeedDatabase() {
     transfers,
     requisitions: [],
     allocations: [],
+    purchaseRequests: [],
+    recipeProductions: [],
     auditLogs,
     alerts,
     config
   };
-}
-
-// server/db/migrate.ts
-var DB_FILE = path.resolve(process.cwd(), "server", "data", "guansa_db.json");
-function loadLocalJsonSnapshot() {
-  if (!fs.existsSync(DB_FILE)) return null;
-  try {
-    return JSON.parse(fs.readFileSync(DB_FILE, "utf-8"));
-  } catch {
-    return null;
-  }
-}
-async function runPostgresMigration(pool, hydrateFn) {
-  await ensureRelationalSchema(pool);
-  const alreadyPopulated = await hasRelationalData(pool);
-  if (alreadyPopulated) {
-    const loaded = await loadDatabaseFromPostgres(pool);
-    const hydrated2 = hydrateFn ? hydrateFn(loaded) : loaded;
-    return { migrated: false, source: "relational-tables", db: hydrated2 };
-  }
-  const legacyState = await loadLegacyJsonbState(pool);
-  if (legacyState) {
-    const hydrated2 = hydrateFn ? hydrateFn(legacyState) : legacyState;
-    await syncDatabaseToPostgres(pool, hydrated2);
-    return { migrated: true, source: "legacy-jsonb", db: hydrated2 };
-  }
-  const localSnapshot = loadLocalJsonSnapshot();
-  if (localSnapshot) {
-    const hydrated2 = hydrateFn ? hydrateFn(localSnapshot) : localSnapshot;
-    await syncDatabaseToPostgres(pool, hydrated2);
-    return { migrated: true, source: "local-json", db: hydrated2 };
-  }
-  const seed = createSeedDatabase();
-  const hydrated = hydrateFn ? hydrateFn(seed) : seed;
-  await syncDatabaseToPostgres(pool, hydrated);
-  return { migrated: true, source: "seed", db: hydrated };
-}
-async function runCli() {
-  const dbUrl = getDatabaseUrl();
-  if (!dbUrl || isPlaceholderDatabaseUrl(dbUrl)) {
-    console.error("[Migrate] Valid DATABASE_URL is required in .env to run PostgreSQL migration.");
-    process.exit(1);
-  }
-  const useSsl = dbUrl.includes("sslmode=") || dbUrl.includes("neon.tech") || process.env.PGSSLMODE === "require";
-  const pool = new Pool({
-    connectionString: dbUrl,
-    ssl: useSsl ? { rejectUnauthorized: false } : void 0,
-    max: 5,
-    connectionTimeoutMillis: 1e4
-  });
-  try {
-    console.log(`[Migrate] Connecting to ${sanitizePgTarget(dbUrl)}...`);
-    await pool.query("SELECT 1");
-    const result = await runPostgresMigration(pool);
-    console.log(
-      `[Migrate] Complete (source=${result.source}, migrated=${result.migrated}). Tables ready: ${result.db.users.length} users, ${result.db.roles.length} roles, ${result.db.categories.length} categories, ${result.db.products.length} products, ${result.db.purchases.length} purchases, ${result.db.sales.length} sales, ${result.db.auditLogs.length} audit logs.`
-    );
-  } finally {
-    await pool.end();
-  }
-}
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  runCli().catch((err) => {
-    console.error("[Migrate] Failed:", err);
-    process.exit(1);
-  });
 }
 
 // server/services/inventoryService.ts
@@ -3233,7 +3775,7 @@ function pushAlert(alert) {
   const db = getDb();
   if (db.config?.notifications?.dashboardAlerts === false) return;
   const duplicate = db.alerts.find(
-    (a) => !a.isRead && a.type === alert.type && a.productId === alert.productId && (a.branchId || "") === (alert.branchId || "") && a.title === alert.title
+    (a) => !a.isRead && a.type === alert.type && a.productId === alert.productId && (a.branchId || "") === (alert.branchId || "") && (a.batchId || "") === (alert.batchId || "") && a.title === alert.title
   );
   if (duplicate) return;
   db.alerts.unshift({
@@ -3242,6 +3784,91 @@ function pushAlert(alert) {
     isRead: false,
     createdAt: (/* @__PURE__ */ new Date()).toISOString()
   });
+}
+function evaluateExpiryAndOverstockAlerts(now = /* @__PURE__ */ new Date()) {
+  const db = getDb();
+  const notif = db.config?.notifications || {};
+  if (notif.dashboardAlerts === false) return false;
+  const nowMs = now.getTime();
+  const nowIso = now.toISOString();
+  const nearExpiryDays = Math.max(1, Number(notif.nearExpiryDays ?? 14));
+  const highQtyThreshold = Math.max(1, Number(notif.highStockExpiryThreshold ?? 100));
+  const intervalDays = Math.max(1, Number(notif.highStockExpiryIntervalDays ?? 2));
+  const intervalMs = intervalDays * 864e5;
+  let changed = false;
+  const futureGroupMap = /* @__PURE__ */ new Map();
+  for (const batch of db.batches || []) {
+    if (batch.deletedAt || batch.quantity <= 0 || !batch.expiryDate) continue;
+    const product = db.products.find((p) => p.id === batch.productId && !p.deletedAt);
+    if (!product) continue;
+    const expiryMs = new Date(batch.expiryDate).getTime();
+    if (!Number.isFinite(expiryMs) || expiryMs <= nowMs) continue;
+    const branchName = db.branches.find((b) => b.id === batch.branchId && !b.deletedAt)?.name || batch.branchId;
+    const daysLeft = Math.max(1, Math.ceil((expiryMs - nowMs) / 864e5));
+    if (notif.nearExpiryAlerts !== false && daysLeft <= nearExpiryDays) {
+      const beforeLen = db.alerts.length;
+      pushAlert({
+        type: "NEAR_EXPIRY",
+        severity: daysLeft <= 3 ? "CRITICAL" : "WARNING",
+        title: `Near Expiry Batch (${branchName}): ${batch.batchNumber}`,
+        message: `${batch.quantity} ${product.unit} of ${product.name} at ${branchName} expires in ${daysLeft} day(s) (${new Date(batch.expiryDate).toLocaleDateString()}).`,
+        productId: product.id,
+        branchId: batch.branchId,
+        batchId: batch.id,
+        lastNotifiedAt: nowIso
+      });
+      if (db.alerts.length !== beforeLen) changed = true;
+    }
+    const key = `${product.id}::${batch.branchId}`;
+    const existingGroup = futureGroupMap.get(key);
+    if (!existingGroup) {
+      futureGroupMap.set(key, {
+        product,
+        branchId: batch.branchId,
+        branchName,
+        batchQtySum: batch.quantity,
+        earliestExpiryMs: expiryMs,
+        earliestBatchId: batch.id,
+        earliestBatchNumber: batch.batchNumber
+      });
+    } else {
+      existingGroup.batchQtySum = Number((existingGroup.batchQtySum + batch.quantity).toFixed(4));
+      if (expiryMs < existingGroup.earliestExpiryMs) {
+        existingGroup.earliestExpiryMs = expiryMs;
+        existingGroup.earliestBatchId = batch.id;
+        existingGroup.earliestBatchNumber = batch.batchNumber;
+      }
+    }
+  }
+  if (notif.highStockExpiryAlerts !== false) {
+    for (const grp of futureGroupMap.values()) {
+      const branchStock = grp.product.branchStocks?.[grp.branchId];
+      const monitoredQty = branchStock !== void 0 ? Math.min(grp.batchQtySum, Math.max(0, branchStock)) : grp.batchQtySum;
+      if (monitoredQty <= highQtyThreshold) continue;
+      const latestAlert = db.alerts.find(
+        (a) => a.type === "HIGH_STOCK_EXPIRY_WARNING" && a.productId === grp.product.id && (a.branchId || "") === grp.branchId
+      );
+      const lastMs = latestAlert ? new Date(latestAlert.lastNotifiedAt || latestAlert.createdAt).getTime() : 0;
+      const shouldNotify = !latestAlert || nowMs - lastMs >= intervalMs;
+      if (!shouldNotify) continue;
+      const daysToExpiry = Math.max(1, Math.ceil((grp.earliestExpiryMs - nowMs) / 864e5));
+      db.alerts.unshift({
+        id: uid("alt"),
+        type: "HIGH_STOCK_EXPIRY_WARNING",
+        severity: "WARNING",
+        title: `High-Qty Pre-Expiry Alert (${grp.branchName}): ${grp.product.name}`,
+        message: `${Number(monitoredQty.toFixed(3))} ${grp.product.unit} at ${grp.branchName} exceeds ${highQtyThreshold} ${grp.product.unit} before expiry (${new Date(grp.earliestExpiryMs).toLocaleDateString()}, ${daysToExpiry} day(s) left \xB7 Batch ${grp.earliestBatchNumber}).`,
+        productId: grp.product.id,
+        branchId: grp.branchId,
+        batchId: grp.earliestBatchId,
+        lastNotifiedAt: nowIso,
+        isRead: false,
+        createdAt: nowIso
+      });
+      changed = true;
+    }
+  }
+  return changed;
 }
 function evaluateProductAlerts(product, targetBranchId) {
   const db = getDb();
@@ -3302,6 +3929,7 @@ function adjustProductStock(params) {
     createdAt: (/* @__PURE__ */ new Date()).toISOString()
   });
   evaluateProductAlerts(product, branchId);
+  evaluateExpiryAndOverstockAlerts();
 }
 
 // server/services/requisitionService.ts
@@ -3406,9 +4034,17 @@ function createStockRequisition(params) {
   if (!Number.isFinite(qty) || qty <= 0) {
     throw new Error("Requested quantity must be a positive number");
   }
+  const year = (/* @__PURE__ */ new Date()).getFullYear();
+  const existingCodes = new Set((db.requisitions || []).map((r) => r.requestCode));
+  let seqNum = Number(Date.now().toString().slice(-4));
+  let candidateCode = `REQ-${year}-${String(seqNum).padStart(4, "0")}`;
+  while (existingCodes.has(candidateCode)) {
+    seqNum += 1;
+    candidateCode = `REQ-${year}-${String(seqNum).padStart(4, "0")}`;
+  }
   const reqRecord = {
     id: uid("req"),
-    requestCode: `REQ-${(/* @__PURE__ */ new Date()).getFullYear()}-${Date.now().toString().slice(-4)}`,
+    requestCode: candidateCode,
     productId: product.id,
     branchId: branch.id,
     requestedById: params.actorId,
@@ -3833,12 +4469,9 @@ function produceRecipeBatch(params) {
     const allocAvail = Number(
       allocPool.reduce((s, a) => s + a.remainingQty, 0).toFixed(4)
     );
-    const branchAvail = Number((ingProd.branchStocks?.[targetBranch] ?? 0).toFixed(4));
-    if (!params.manualOverride && allocAvail + branchAvail + 1e-4 < needed) {
+    if (!params.manualOverride && allocAvail + 1e-4 < needed) {
       throw new Error(
-        `Insufficient Available Raw Material & Branch Stock for ${ingProd.name}: needs ${needed} ${ingProd.unit}, Available Raw Material ${allocAvail} ${ingProd.unit} + Branch Stock ${branchAvail} ${ingProd.unit} = ${Number(
-          (allocAvail + branchAvail).toFixed(4)
-        )} ${ingProd.unit}`
+        `Insufficient Available Raw Material for ${ingProd.name}: needs ${needed} ${ingProd.unit}, Available Raw Material ${allocAvail} ${ingProd.unit}. Request stock via Raw Materials or enable Manual Override.`
       );
     }
   }
@@ -3846,6 +4479,7 @@ function produceRecipeBatch(params) {
   const nowIso = (/* @__PURE__ */ new Date()).toISOString();
   const producedUnits = Number((recipe.outputYieldQty * count).toFixed(3));
   const deductions = [];
+  const emptyRawMaterials = [];
   for (const ing of recipe.ingredients) {
     const ingProd = db.products.find((p) => p.id === ing.ingredientId && !p.deletedAt);
     if (!ingProd) continue;
@@ -3865,7 +4499,7 @@ function produceRecipeBatch(params) {
         saleId: ref,
         invoiceNumber: ref,
         finishedProductId: finished.id,
-        finishedProductName: `${finished.name} (Prepared)`,
+        finishedProductName: `${finished.name} (Prepared${params.manualOverride ? " \xB7 Manual Override" : ""})`,
         finishedQty: producedUnits,
         ingredientUsedQty: Number(take.toFixed(4)),
         createdAt: nowIso
@@ -3874,19 +4508,15 @@ function produceRecipeBatch(params) {
       deductedFromAlloc = Number((deductedFromAlloc + take).toFixed(4));
       remainingToCharge = Number((remainingToCharge - take).toFixed(4));
     }
-    let deductedFromBranch = 0;
-    if (remainingToCharge > 0) {
-      adjustProductStock({
-        product: ingProd,
-        branchId: targetBranch,
-        delta: -remainingToCharge,
-        type: "RECIPE_CONSUMPTION",
-        reason: deductedFromAlloc > 0 ? `Recipe preparation overflow beyond available raw material: ${recipe.name} (${producedUnits} ${recipe.outputUnit})` : `Recipe preparation run: ${recipe.name} (${producedUnits} ${recipe.outputUnit})`,
-        reference: ref,
-        actorId: params.actorId,
-        actorName: params.actorName
+    if (remainingToCharge > 1e-4) {
+      emptyRawMaterials.push({
+        ingredientId: ingProd.id,
+        ingredientName: ingProd.name,
+        neededQty: needed,
+        availableQty: deductedFromAlloc,
+        shortageQty: remainingToCharge,
+        unit: ingProd.unit
       });
-      deductedFromBranch = remainingToCharge;
     }
     const totalApproved = Number(
       allocPool.reduce((s, a) => s + a.allocatedQty, 0).toFixed(4)
@@ -3909,7 +4539,7 @@ function produceRecipeBatch(params) {
       usedQty: totalUsed,
       remainingQty: totalRemaining,
       deductedFromAlloc,
-      deductedFromBranch,
+      deductedFromBranch: 0,
       unit: ingProd.unit
     });
   }
@@ -3918,15 +4548,55 @@ function produceRecipeBatch(params) {
     branchId: targetBranch,
     delta: producedUnits,
     type: "PRODUCTION_IN",
-    reason: `Prepared ${producedUnits} ${recipe.outputUnit} from recipe ${recipe.name}`,
+    reason: params.manualOverride ? `Prepared ${producedUnits} ${recipe.outputUnit} from recipe ${recipe.name} (Manual Override)` : `Prepared ${producedUnits} ${recipe.outputUnit} from recipe ${recipe.name}`,
     reference: ref,
     actorId: params.actorId,
     actorName: params.actorName
   });
+  const emptyIngredientNames = emptyRawMaterials.map((e) => e.ingredientName);
+  const emptyListText = emptyIngredientNames.join(", ");
+  const overrideWarning = params.manualOverride ? emptyListText ? `You prepared/produced ${finished.name} with empty Raw Material(s): ${emptyListText}` : `You prepared/produced ${finished.name} using Manual Override from empty Raw Materials` : void 0;
+  const productionRecord = {
+    id: uid("prd"),
+    productionCode: ref,
+    recipeId: recipe.id,
+    recipeName: recipe.name,
+    finishedProductId: finished.id,
+    finishedProductName: finished.name,
+    branchId: targetBranch,
+    batchesProduced: Number(count.toFixed(4)),
+    unitsProduced: producedUnits,
+    outputUnit: recipe.outputUnit,
+    manualOverride: Boolean(params.manualOverride),
+    emptyRawMaterials,
+    warningMessage: overrideWarning,
+    actorId: params.actorId,
+    actorName: params.actorName,
+    createdAt: nowIso
+  };
+  if (!Array.isArray(db.recipeProductions)) db.recipeProductions = [];
+  db.recipeProductions.unshift(productionRecord);
+  if (params.manualOverride && db.config?.notifications?.dashboardAlerts !== false) {
+    const branchName = db.branches.find((b) => b.id === targetBranch && !b.deletedAt)?.name || targetBranch;
+    const emptyDetailList = emptyRawMaterials.length > 0 ? ` (${emptyRawMaterials.map((e) => `${e.ingredientName}: avail ${e.availableQty}/${e.neededQty} ${e.unit}`).join(", ")})` : "";
+    db.alerts.unshift({
+      id: uid("alt"),
+      type: "MANUAL_OVERRIDE_PRODUCTION",
+      severity: "WARNING",
+      title: `Manual Override Production: ${finished.name}${emptyListText ? ` (${emptyListText})` : ""}`,
+      message: `You prepared/produced ${producedUnits} ${recipe.outputUnit} of ${finished.name} at ${branchName} (${ref}) using empty/short raw material(s): ${emptyListText || "Available Raw Material"}${emptyDetailList}. Main store stock was NOT deducted.`,
+      productId: finished.id,
+      branchId: targetBranch,
+      isRead: false,
+      createdAt: nowIso
+    });
+  }
   persist();
   return {
     reference: ref,
     producedUnits,
+    overrideWarning,
+    productionRecord,
     finishedProduct: {
       id: finished.id,
       name: finished.name,
@@ -3939,19 +4609,144 @@ function produceRecipeBatch(params) {
   };
 }
 
+// server/db/migrate.ts
+function getDbFilePath() {
+  return process.env.LOCAL_DB_FILE ? path.resolve(process.env.LOCAL_DB_FILE) : path.resolve(process.cwd(), "server", "data", "guansa_db.json");
+}
+function loadLocalJsonSnapshot() {
+  const dbFile = getDbFilePath();
+  if (!fs.existsSync(dbFile)) return null;
+  try {
+    return JSON.parse(fs.readFileSync(dbFile, "utf-8"));
+  } catch {
+    return null;
+  }
+}
+async function runPostgresMigration(pool, optionsOrHydrate) {
+  const options = typeof optionsOrHydrate === "function" ? { hydrateFn: optionsOrHydrate } : optionsOrHydrate || {};
+  const hydrateFn = options.hydrateFn;
+  await ensureRelationalSchema(pool);
+  const [initialized2, alreadyPopulated] = await Promise.all([
+    isDatabaseInitialized(pool),
+    hasRelationalData(pool)
+  ]);
+  if (initialized2 || alreadyPopulated) {
+    if (!initialized2) {
+      await markDatabaseInitialized(pool, "existing-relational-tables");
+    }
+    const loaded = await loadDatabaseFromPostgres(pool);
+    const hydrated = hydrateFn ? hydrateFn(loaded) : loaded;
+    return { migrated: false, source: "relational-tables", db: hydrated };
+  }
+  if (options.allowLegacyJsonbMigration !== false) {
+    const legacyState = await loadLegacyJsonbState(pool);
+    if (legacyState) {
+      const hydrated = hydrateFn ? hydrateFn(legacyState) : legacyState;
+      consolidateActiveAllocations(hydrated);
+      await syncDatabaseToPostgres(pool, hydrated, { fullReplace: false });
+      await markDatabaseInitialized(pool, "legacy-jsonb");
+      return { migrated: true, source: "legacy-jsonb", db: hydrated };
+    }
+  }
+  if (options.allowLocalJsonMigration === true) {
+    const localSnapshot = loadLocalJsonSnapshot();
+    if (localSnapshot) {
+      const hydrated = hydrateFn ? hydrateFn(localSnapshot) : localSnapshot;
+      consolidateActiveAllocations(hydrated);
+      await syncDatabaseToPostgres(pool, hydrated, { fullReplace: false });
+      await markDatabaseInitialized(pool, "local-json");
+      return { migrated: true, source: "local-json", db: hydrated };
+    }
+  }
+  if (options.allowAutoSeed === true) {
+    const seed = createSeedDatabase();
+    const hydrated = hydrateFn ? hydrateFn(seed) : seed;
+    await syncDatabaseToPostgres(pool, hydrated, { fullReplace: false });
+    await markDatabaseInitialized(pool, "seed");
+    return { migrated: true, source: "seed", db: hydrated };
+  }
+  const emptyLoaded = await loadDatabaseFromPostgres(pool);
+  return { migrated: false, source: "empty-postgres", db: emptyLoaded };
+}
+async function runCli() {
+  const dbUrl = getDatabaseUrl();
+  if (!dbUrl || isPlaceholderDatabaseUrl(dbUrl)) {
+    console.error("[Migrate] Valid DATABASE_URL is required in .env to run PostgreSQL migration.");
+    process.exit(1);
+  }
+  const args = new Set(process.argv.slice(2));
+  const allowLocalJsonMigration = args.has("--from-json") || isJsonMigrationAllowed();
+  const allowAutoSeed = !args.has("--no-seed") && (args.has("--seed") || isAutoSeedAllowed() || true);
+  const useSsl = dbUrl.includes("sslmode=") || dbUrl.includes("neon.tech") || process.env.PGSSLMODE === "require";
+  const pool = new Pool({
+    connectionString: dbUrl,
+    ssl: useSsl ? { rejectUnauthorized: false } : void 0,
+    max: 5,
+    connectionTimeoutMillis: 1e4
+  });
+  try {
+    console.log(`[Migrate] Connecting to ${sanitizePgTarget(dbUrl)}...`);
+    await pool.query("SELECT 1");
+    const result = await runPostgresMigration(pool, {
+      allowLegacyJsonbMigration: true,
+      allowLocalJsonMigration,
+      allowAutoSeed
+    });
+    console.log(
+      `[Migrate] Complete (source=${result.source}, migrated=${result.migrated}). Tables ready: ${result.db.users.length} users, ${result.db.roles.length} roles, ${result.db.categories.length} categories, ${result.db.products.length} products, ${result.db.purchases.length} purchases, ${result.db.sales.length} sales, ${result.db.auditLogs.length} audit logs.`
+    );
+  } finally {
+    await pool.end();
+  }
+}
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  runCli().catch((err) => {
+    console.error("[Migrate] Failed:", err);
+    process.exit(1);
+  });
+}
+
 // server/db/store.ts
-var DATA_DIR = path2.resolve(process.cwd(), "server", "data");
-var DB_FILE2 = path2.join(DATA_DIR, "guansa_db.json");
+function getDataDir() {
+  return path2.dirname(getDbFilePath2());
+}
+function getDbFilePath2() {
+  return process.env.LOCAL_DB_FILE ? path2.resolve(process.env.LOCAL_DB_FILE) : path2.resolve(process.cwd(), "server", "data", "guansa_db.json");
+}
+var DatabaseUnavailableError = class extends Error {
+  constructor(message) {
+    super(message);
+    this.name = "DatabaseUnavailableError";
+  }
+};
+var dbContextStorage = new AsyncLocalStorage();
 var memoryDb = null;
 var pgPool = null;
-var activeBackend = "local-json";
+var activeBackend = isProductionEnv() || hasValidPostgresConfig() ? "postgres" : "local-json";
 var postgresTarget = null;
 var lastPostgresError = null;
+var initialized = false;
+var initPromise = null;
 var writeQueue = Promise.resolve();
+var writeLockChain = Promise.resolve();
+async function acquireWriteLock() {
+  let release;
+  const next = new Promise((resolve) => {
+    release = resolve;
+  });
+  const prev = writeLockChain;
+  writeLockChain = writeLockChain.then(
+    () => next,
+    () => next
+  );
+  await prev;
+  return release;
+}
 function loadLocalJson() {
-  if (!fs2.existsSync(DB_FILE2)) return null;
+  const dbFile = getDbFilePath2();
+  if (!fs2.existsSync(dbFile)) return null;
   try {
-    const raw = fs2.readFileSync(DB_FILE2, "utf-8");
+    const raw = fs2.readFileSync(dbFile, "utf-8");
     return JSON.parse(raw);
   } catch (err) {
     console.error("Failed to parse local JSON DB file:", err);
@@ -3959,25 +4754,37 @@ function loadLocalJson() {
   }
 }
 function writeLocalJson(db) {
-  if (process.env.VERCEL) return;
+  if (process.env.VERCEL || activeBackend !== "local-json") return;
   try {
-    if (!fs2.existsSync(DATA_DIR)) {
-      fs2.mkdirSync(DATA_DIR, { recursive: true });
+    const dataDir = getDataDir();
+    const dbFile = getDbFilePath2();
+    if (!fs2.existsSync(dataDir)) {
+      fs2.mkdirSync(dataDir, { recursive: true });
     }
-    const tmpFile = `${DB_FILE2}.tmp`;
+    const tmpFile = `${dbFile}.tmp`;
     fs2.writeFileSync(tmpFile, JSON.stringify(db, null, 2), "utf-8");
-    fs2.renameSync(tmpFile, DB_FILE2);
+    fs2.renameSync(tmpFile, dbFile);
   } catch (err) {
-    console.warn("[DB] Could not write local JSON mirror:", err instanceof Error ? err.message : err);
+    console.warn("[DB] Could not write local JSON store:", err instanceof Error ? err.message : err);
   }
 }
-function enqueuePostgresWrite(snapshot) {
+function enqueueOutsideRequestPostgresWrite(snapshot, options) {
   if (!pgPool || activeBackend !== "postgres") return;
   const poolRef = pgPool;
-  const cloned = JSON.parse(JSON.stringify(snapshot));
+  const cloned = structuredClone(snapshot);
+  const clonedBaseline = options?.baseline ? structuredClone(options.baseline) : void 0;
   writeQueue = writeQueue.then(async () => {
-    await syncDatabaseToPostgres(poolRef, cloned);
-    lastPostgresError = null;
+    const release = await acquireWriteLock();
+    try {
+      await syncDatabaseToPostgres(poolRef, cloned, {
+        baseline: clonedBaseline,
+        fullReplace: options?.fullReplace,
+        auditPruneCutoff: options?.auditPruneCutoff
+      });
+      lastPostgresError = null;
+    } finally {
+      release();
+    }
   }).catch((err) => {
     const msg = err instanceof Error ? err.message : String(err);
     lastPostgresError = msg;
@@ -3985,22 +4792,42 @@ function enqueuePostgresWrite(snapshot) {
   });
 }
 async function flushPostgresWrites() {
+  const ctx = dbContextStorage.getStore();
+  if (ctx && ctx.dirty && !ctx.committed) {
+    await commitRequestContext(ctx);
+  }
   await writeQueue;
 }
 function getStorageStatus() {
   const dbUrl = getDatabaseUrl();
   return {
     backend: activeBackend,
-    postgresConfigured: Boolean(dbUrl),
-    postgresConnected: activeBackend === "postgres",
+    postgresConfigured: Boolean(dbUrl) && !isPlaceholderDatabaseUrl(dbUrl),
+    postgresConnected: activeBackend === "postgres" && Boolean(pgPool),
     postgresTarget,
     postgresError: lastPostgresError
   };
 }
 function hydrateDatabaseDefaults(db) {
+  if (!Array.isArray(db.branches)) db.branches = [];
+  if (!Array.isArray(db.roles)) db.roles = [];
+  if (!Array.isArray(db.users)) db.users = [];
+  if (!Array.isArray(db.deviceSessions)) db.deviceSessions = [];
+  if (!Array.isArray(db.categories)) db.categories = [];
+  if (!Array.isArray(db.products)) db.products = [];
+  if (!Array.isArray(db.batches)) db.batches = [];
+  if (!Array.isArray(db.movements)) db.movements = [];
+  if (!Array.isArray(db.recipes)) db.recipes = [];
+  if (!Array.isArray(db.purchases)) db.purchases = [];
+  if (!Array.isArray(db.sales)) db.sales = [];
+  if (!Array.isArray(db.transfers)) db.transfers = [];
   if (!Array.isArray(db.requisitions)) db.requisitions = [];
   if (!Array.isArray(db.allocations)) db.allocations = [];
-  for (const role of db.roles || []) {
+  if (!Array.isArray(db.purchaseRequests)) db.purchaseRequests = [];
+  if (!Array.isArray(db.recipeProductions)) db.recipeProductions = [];
+  if (!Array.isArray(db.auditLogs)) db.auditLogs = [];
+  if (!Array.isArray(db.alerts)) db.alerts = [];
+  for (const role of db.roles) {
     if (!role.permissions) continue;
     const mods = role.permissions.modules;
     if (!mods.requisitions) {
@@ -4034,8 +4861,8 @@ function hydrateDatabaseDefaults(db) {
       role.permissions.special.manageApprovedRequisitions = role.id === "role-super-admin" || role.name.toLowerCase() === "super admin";
     }
   }
-  for (const user of db.users || []) {
-    const userRole = (db.roles || []).find((r) => r.id === user.roleId);
+  for (const user of db.users) {
+    const userRole = db.roles.find((r) => r.id === user.roleId);
     const isSuper = user.roleId === "role-super-admin" || (userRole?.name || "").trim().toLowerCase() === "super admin";
     if (!user.branchAccessMode) {
       user.branchAccessMode = isSuper ? "ALL" : "SINGLE";
@@ -4053,75 +4880,64 @@ function hydrateDatabaseDefaults(db) {
     if (n.failedLoginAlerts === void 0) n.failedLoginAlerts = true;
     if (n.passwordExpiryAlerts === void 0) n.passwordExpiryAlerts = true;
     if (n.defaultReorderLevel === void 0) n.defaultReorderLevel = 10;
+    if (n.highStockExpiryAlerts === void 0) n.highStockExpiryAlerts = true;
+    if (n.highStockExpiryThreshold === void 0) n.highStockExpiryThreshold = 100;
+    if (n.highStockExpiryIntervalDays === void 0) n.highStockExpiryIntervalDays = 2;
+  }
+  if (db.config?.theme && db.config.theme.primaryColor?.toUpperCase() === "#0787F5") {
+    db.config.theme.primaryColor = "#2563EB";
+  }
+  if (db.config) {
+    if (!db.config.sales) {
+      db.config.sales = {
+        defaultVatRate: 15,
+        allowPosDiscount: true,
+        maxDiscountPercent: 50,
+        allowReturns: true,
+        requireReturnReason: true,
+        autoPrintReceipt: false
+      };
+    }
+    if (!db.config.purchases) {
+      db.config.purchases = {
+        requireApprovalForGrn: true,
+        defaultLeadTimeDays: 3,
+        autoSyncRecipeCostOnGrn: true,
+        allowPartialPrApproval: true
+      };
+    }
+    if (!db.config.recipes) {
+      db.config.recipes = {
+        defaultMarkupPercent: 30,
+        autoSuggestSellingPrice: true,
+        allowManualOverrideAlert: true,
+        defaultYieldUnit: "Portion"
+      };
+    }
   }
   const rawCatIds = /* @__PURE__ */ new Set(["cat-raw", "cat-vegetables", "cat-meat", "cat-dry-sweeteners"]);
-  for (const cat of db.categories || []) {
+  for (const cat of db.categories) {
     if (!cat.categoryType) {
       const isRaw = rawCatIds.has(cat.id) || /\b(raw|vegetable|meat|spice|sweetener|grain|flour|oil)\b/i.test(cat.name);
       cat.categoryType = isRaw ? "RAW_MATERIAL" : "PRODUCT";
     }
   }
-  const defaultProductCategories = [
-    {
-      id: "cat-food",
-      name: "Food",
-      description: "Prepared meals, dishes, platters, and culinary menu items.",
-      parentId: null
-    },
-    {
-      id: "cat-soft-drink",
-      name: "Soft Drink",
-      description: "Carbonated sodas, tonic waters, and bottled soft drinks.",
-      parentId: "cat-beverages"
-    },
-    {
-      id: "cat-cold-drink",
-      name: "Cold Drink",
-      description: "Iced coffees, smoothies, cold infusions, and chilled drinks.",
-      parentId: "cat-beverages"
-    },
-    {
-      id: "cat-pizza",
-      name: "Pizza",
-      description: "Artisanal baked pizzas and flatbread specialties.",
-      parentId: "cat-food"
-    },
-    {
-      id: "cat-burger",
-      name: "Burger",
-      description: "Grilled burgers, sandwiches, and combos.",
-      parentId: "cat-food"
-    }
-  ];
-  for (const defCat of defaultProductCategories) {
-    const exists = (db.categories || []).some(
-      (c) => !c.deletedAt && (c.id === defCat.id || c.name.trim().toLowerCase() === defCat.name.toLowerCase())
-    );
-    if (!exists) {
-      db.categories.push({
-        id: defCat.id,
-        name: defCat.name,
-        description: defCat.description,
-        categoryType: "PRODUCT",
-        parentId: defCat.parentId && db.categories.some((c) => c.id === defCat.parentId && !c.deletedAt) ? defCat.parentId : null,
-        status: "ACTIVE",
-        createdAt: (/* @__PURE__ */ new Date()).toISOString(),
-        deletedAt: null
-      });
-    }
-  }
   const recipeFinishedProductIds = new Set(
-    (db.recipes || []).filter((r) => !r.deletedAt).map((r) => r.finishedProductId)
+    db.recipes.filter((r) => !r.deletedAt).map((r) => r.finishedProductId)
   );
-  for (const prod of db.products || []) {
+  for (const prod of db.products) {
     if (prod.allowDirectSale === void 0) {
       prod.allowDirectSale = Boolean(prod.isFinishedGood && !recipeFinishedProductIds.has(prod.id));
     }
   }
-  for (const pur of db.purchases || []) {
+  for (const pur of db.purchases) {
+    if (pur.purchaseRequestId && !pur.purchaseRequestOrderedBy) {
+      const pr = db.purchaseRequests.find((r) => r.id === pur.purchaseRequestId);
+      if (pr) pur.purchaseRequestOrderedBy = pr.requestedByName;
+    }
     for (const item of pur.items || []) {
       if (item.productId) {
-        const linked = (db.products || []).find((p) => p.id === item.productId);
+        const linked = db.products.find((p) => p.id === item.productId);
         if (linked) {
           if (!item.materialName) item.materialName = linked.name;
           if (!item.categoryId) item.categoryId = linked.categoryId;
@@ -4134,14 +4950,47 @@ function hydrateDatabaseDefaults(db) {
         }
       }
       if (item.categoryId && !item.categoryName) {
-        const cat = (db.categories || []).find((c) => c.id === item.categoryId);
+        const cat = db.categories.find((c) => c.id === item.categoryId);
         if (cat) item.categoryName = cat.name;
       }
     }
   }
-  for (const rec of db.recipes || []) {
+  for (const pr of db.purchaseRequests) {
+    if (!Array.isArray(pr.items) || pr.items.length === 0) {
+      const cat = db.categories.find((c) => c.id === pr.categoryId);
+      pr.items = [
+        {
+          id: `${pr.id}-item-0`,
+          isNewMaterial: !pr.productId,
+          productId: pr.productId || void 0,
+          materialName: pr.materialName,
+          sku: pr.sku || void 0,
+          categoryId: pr.categoryId || "",
+          categoryName: cat?.name,
+          unit: pr.unit || "kg",
+          requestedQty: Number(pr.requestedQty ?? 0),
+          accepted: pr.status === "ACCEPTED" || pr.status === "PURCHASED" ? true : void 0,
+          acceptedQty: pr.status === "ACCEPTED" || pr.status === "PURCHASED" ? Number(pr.requestedQty ?? 0) : void 0,
+          estimatedUnitPrice: pr.estimatedUnitPrice
+        }
+      ];
+    } else {
+      pr.items = pr.items.map((it, idx) => {
+        const cat = db.categories.find((c) => c.id === it.categoryId);
+        return {
+          ...it,
+          id: it.id || `${pr.id}-item-${idx}`,
+          categoryName: it.categoryName || cat?.name
+        };
+      });
+    }
+    if (pr.acceptedTotalQty === void 0 && (pr.status === "ACCEPTED" || pr.status === "PURCHASED")) {
+      pr.acceptedTotalQty = pr.items.filter((it) => it.accepted !== false).reduce((sum, it) => sum + Number(it.acceptedQty ?? it.requestedQty ?? 0), 0);
+    }
+  }
+  for (const rec of db.recipes) {
     const batchCost = (rec.ingredients || []).reduce((sum, ing) => {
-      const ingProd = (db.products || []).find((p) => p.id === ing.ingredientId);
+      const ingProd = db.products.find((p) => p.id === ing.ingredientId);
       return sum + (Number(ing.quantity) || 0) * (Number(ingProd?.costPrice) || 0);
     }, 0);
     const unitCost = rec.outputYieldQty > 0 ? batchCost / rec.outputYieldQty : 0;
@@ -4152,20 +5001,27 @@ function hydrateDatabaseDefaults(db) {
       rec.calculatedUnitCost = Number(unitCost.toFixed(2));
     }
     if (rec.sellingPrice === void 0) {
-      const finished = (db.products || []).find((p) => p.id === rec.finishedProductId);
+      const finished = db.products.find((p) => p.id === rec.finishedProductId);
       rec.sellingPrice = finished ? Number(finished.sellingPrice) : Number(unitCost.toFixed(2));
     }
   }
-  consolidateActiveAllocations(db);
   return db;
 }
 async function initDb() {
   const dbUrl = getDatabaseUrl();
+  const requirePostgres = isProductionEnv() || process.env.REQUIRE_POSTGRES === "true" || hasValidPostgresConfig() && process.env.FALLBACK_LOCAL_JSON !== "true";
   if (dbUrl) {
     postgresTarget = sanitizePgTarget(dbUrl);
     if (isPlaceholderDatabaseUrl(dbUrl)) {
       lastPostgresError = "DATABASE_URL in .env still uses a placeholder password. Replace it with your actual Neon PostgreSQL password.";
       console.warn(`[DB] ${lastPostgresError}`);
+      if (isProductionEnv() || process.env.REQUIRE_POSTGRES === "true") {
+        pgPool = null;
+        activeBackend = "postgres";
+        memoryDb = null;
+        initialized = true;
+        return { backend: "postgres", error: lastPostgresError };
+      }
     } else {
       try {
         const useSsl = dbUrl.includes("sslmode=") || dbUrl.includes("neon.tech") || process.env.PGSSLMODE === "require";
@@ -4177,7 +5033,12 @@ async function initDb() {
           connectionTimeoutMillis: 8e3
         });
         await pool.query("SELECT 1");
-        const migrationResult = await runPostgresMigration(pool, hydrateDatabaseDefaults);
+        const migrationResult = await runPostgresMigration(pool, {
+          hydrateFn: hydrateDatabaseDefaults,
+          allowLegacyJsonbMigration: true,
+          allowLocalJsonMigration: isJsonMigrationAllowed(),
+          allowAutoSeed: isAutoSeedAllowed()
+        });
         if (pgPool && pgPool !== pool) {
           await pgPool.end().catch(() => void 0);
         }
@@ -4185,7 +5046,7 @@ async function initDb() {
         activeBackend = "postgres";
         lastPostgresError = null;
         memoryDb = migrationResult.db;
-        writeLocalJson(memoryDb);
+        initialized = true;
         console.log(
           `[DB] Connected to PostgreSQL (${postgresTarget}) using normalized gm_* tables (source: ${migrationResult.source}, migrated: ${migrationResult.migrated}).`
         );
@@ -4193,37 +5054,192 @@ async function initDb() {
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         lastPostgresError = msg;
-        console.error(
-          `[DB] Failed to connect to PostgreSQL (${postgresTarget}): ${msg}. Falling back to local JSON store.`
-        );
+        console.error(`[DB] Failed to connect to PostgreSQL (${postgresTarget}): ${msg}`);
+        if (requirePostgres) {
+          pgPool = null;
+          activeBackend = "postgres";
+          memoryDb = null;
+          initialized = true;
+          return { backend: "postgres", error: msg };
+        }
       }
     }
+  } else if (isProductionEnv() || process.env.REQUIRE_POSTGRES === "true") {
+    lastPostgresError = "DATABASE_URL is not configured in production environment.";
+    pgPool = null;
+    activeBackend = "postgres";
+    memoryDb = null;
+    initialized = true;
+    return { backend: "postgres", error: lastPostgresError };
   }
   activeBackend = "local-json";
-  memoryDb = hydrateDatabaseDefaults(loadLocalJson() || createSeedDatabase());
-  writeLocalJson(memoryDb);
+  const existingLocal = loadLocalJson();
+  if (existingLocal) {
+    memoryDb = hydrateDatabaseDefaults(existingLocal);
+  } else {
+    memoryDb = hydrateDatabaseDefaults(createSeedDatabase());
+    writeLocalJson(memoryDb);
+  }
+  initialized = true;
   return {
     backend: "local-json",
     error: lastPostgresError || void 0
   };
 }
-function ensureLoaded() {
+async function ensureDbInitialized() {
+  if (initialized && (activeBackend === "local-json" || pgPool !== null)) {
+    return { backend: activeBackend, error: lastPostgresError || void 0 };
+  }
+  if (!initPromise) {
+    initPromise = initDb().finally(() => {
+      initPromise = null;
+    });
+  }
+  return initPromise;
+}
+async function commitRequestContext(ctx) {
+  if (!ctx.dirty || ctx.committed) return;
+  const doCommit = async () => {
+    if (ctx.mode === "postgres" || activeBackend === "postgres" && pgPool) {
+      if (!pgPool) {
+        throw new DatabaseUnavailableError(
+          lastPostgresError || "PostgreSQL connection is not available"
+        );
+      }
+      await syncDatabaseToPostgres(pgPool, ctx.db, {
+        baseline: ctx.baseline,
+        fullReplace: ctx.fullReplace,
+        auditPruneCutoff: ctx.auditPruneCutoff
+      });
+      memoryDb = ctx.db;
+      lastPostgresError = null;
+    } else {
+      memoryDb = ctx.db;
+      writeLocalJson(ctx.db);
+    }
+    ctx.committed = true;
+    ctx.dirty = false;
+    ctx.fullReplace = false;
+    ctx.auditPruneCutoff = void 0;
+    ctx.baseline = structuredClone(ctx.db);
+  };
+  if (ctx.holdsWriteLock) {
+    await doCommit();
+  } else {
+    const release = await acquireWriteLock();
+    try {
+      await doCommit();
+    } finally {
+      release();
+    }
+  }
+}
+async function runWithDbRequest(options, fn) {
+  await ensureDbInitialized();
+  let releaseLock = null;
+  if (options.writable) {
+    releaseLock = await acquireWriteLock();
+  }
+  try {
+    let db;
+    let mode;
+    if (activeBackend === "postgres") {
+      if (!pgPool) {
+        throw new DatabaseUnavailableError(
+          lastPostgresError || "PostgreSQL connection is not available"
+        );
+      }
+      const loaded = await loadDatabaseFromPostgres(pgPool);
+      db = hydrateDatabaseDefaults(loaded);
+      memoryDb = db;
+      mode = "postgres";
+    } else {
+      db = ensureLocalLoaded();
+      mode = "local-json";
+    }
+    const ctx = {
+      db,
+      baseline: structuredClone(db),
+      dirty: false,
+      fullReplace: false,
+      committed: false,
+      mode,
+      holdsWriteLock: Boolean(releaseLock)
+    };
+    return await dbContextStorage.run(ctx, () => fn(ctx));
+  } finally {
+    releaseLock?.();
+  }
+}
+async function syncRequestContextAfterReconnect() {
+  const ctx = dbContextStorage.getStore();
+  if (!ctx) return;
+  if (activeBackend === "postgres" && pgPool) {
+    const loaded = await loadDatabaseFromPostgres(pgPool);
+    const hydrated = hydrateDatabaseDefaults(loaded);
+    ctx.db = hydrated;
+    ctx.baseline = structuredClone(hydrated);
+    ctx.mode = "postgres";
+    ctx.dirty = false;
+    ctx.committed = false;
+    ctx.fullReplace = false;
+    memoryDb = hydrated;
+  }
+}
+function setAuditPruneCutoff(cutoffIso) {
+  const ctx = dbContextStorage.getStore();
+  if (ctx) {
+    ctx.auditPruneCutoff = cutoffIso;
+  }
+}
+function ensureLocalLoaded() {
   if (memoryDb) return hydrateDatabaseDefaults(memoryDb);
-  memoryDb = hydrateDatabaseDefaults(loadLocalJson() || createSeedDatabase());
+  const existing = loadLocalJson();
+  if (existing) {
+    memoryDb = hydrateDatabaseDefaults(existing);
+    return memoryDb;
+  }
+  memoryDb = hydrateDatabaseDefaults(createSeedDatabase());
   writeLocalJson(memoryDb);
   return memoryDb;
 }
 function getDb() {
-  return ensureLoaded();
+  const ctx = dbContextStorage.getStore();
+  if (ctx) return ctx.db;
+  if (activeBackend === "postgres") {
+    if (!memoryDb) {
+      throw new DatabaseUnavailableError(
+        lastPostgresError || "PostgreSQL snapshot is unavailable outside request context"
+      );
+    }
+    return memoryDb;
+  }
+  return ensureLocalLoaded();
 }
 function replaceDb(next) {
-  memoryDb = hydrateDatabaseDefaults(next);
-  persist();
+  const hydrated = hydrateDatabaseDefaults(next);
+  const ctx = dbContextStorage.getStore();
+  if (ctx) {
+    ctx.db = hydrated;
+    ctx.dirty = true;
+    ctx.committed = false;
+    ctx.fullReplace = true;
+    return;
+  }
+  memoryDb = hydrated;
+  writeLocalJson(memoryDb);
+  enqueueOutsideRequestPostgresWrite(memoryDb, { fullReplace: true });
 }
 function persist() {
+  const ctx = dbContextStorage.getStore();
+  if (ctx) {
+    ctx.dirty = true;
+    ctx.committed = false;
+    return;
+  }
   if (!memoryDb) return;
   writeLocalJson(memoryDb);
-  enqueuePostgresWrite(memoryDb);
+  enqueueOutsideRequestPostgresWrite(memoryDb);
 }
 function uid(prefix) {
   return `${prefix}-${crypto2.randomUUID().slice(0, 8)}`;
@@ -4252,6 +5268,95 @@ function addAuditLog(params) {
   return log;
 }
 
+// server/middleware/dbContext.ts
+var MUTATING_METHODS = /* @__PURE__ */ new Set(["POST", "PUT", "PATCH", "DELETE"]);
+function dbContextMiddleware(req, res, next) {
+  res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate");
+  res.setHeader("Pragma", "no-cache");
+  res.setHeader("Expires", "0");
+  res.setHeader("Surrogate-Control", "no-store");
+  if (req.path === "/health") {
+    void ensureDbInitialized().catch(() => void 0).finally(() => next());
+    return;
+  }
+  const writable = MUTATING_METHODS.has(req.method.toUpperCase());
+  void runWithDbRequest({ writable }, (ctx) => {
+    return new Promise((resolve) => {
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        resolve();
+      };
+      res.once("finish", done);
+      res.once("close", done);
+      res.once("error", done);
+      const origJson = res.json.bind(res);
+      const origSend = res.send.bind(res);
+      let responseStarted = false;
+      res.json = ((body) => {
+        if (responseStarted) {
+          return origJson(body);
+        }
+        responseStarted = true;
+        if (!ctx.dirty || ctx.committed || res.statusCode >= 500) {
+          return origJson(body);
+        }
+        commitRequestContext(ctx).then(() => {
+          if (!res.headersSent) {
+            origJson(body);
+          } else {
+            done();
+          }
+        }).catch((err) => {
+          console.error("[DB] Commit failed before JSON response:", err);
+          if (!res.headersSent) {
+            res.status(500);
+            origJson({ error: "Database persistence failed. Please retry." });
+          } else {
+            done();
+          }
+        });
+        return res;
+      });
+      res.send = ((body) => {
+        if (responseStarted) {
+          return origSend(body);
+        }
+        responseStarted = true;
+        if (!ctx.dirty || ctx.committed || res.statusCode >= 500) {
+          return origSend(body);
+        }
+        commitRequestContext(ctx).then(() => {
+          if (!res.headersSent) {
+            origSend(body);
+          } else {
+            done();
+          }
+        }).catch((err) => {
+          console.error("[DB] Commit failed before response send:", err);
+          if (!res.headersSent) {
+            res.status(500);
+            origJson({ error: "Database persistence failed. Please retry." });
+          } else {
+            done();
+          }
+        });
+        return res;
+      });
+      next();
+    });
+  }).catch((err) => {
+    if (res.headersSent) return;
+    if (err instanceof DatabaseUnavailableError) {
+      res.status(503).json({ error: err.message });
+      return;
+    }
+    console.error("[API] Database request initialization error:", err);
+    res.status(500).json({ error: "Database connection error" });
+  });
+}
+
 // server/routes/index.ts
 import { Router as Router10 } from "express";
 
@@ -4277,10 +5382,15 @@ function isAlertVisibleForPermissions(alertType, perms) {
       return Boolean(
         mods?.requisitions?.view || mods?.reports?.view || special?.viewAllStockAllocations
       );
+    case "MANUAL_OVERRIDE_PRODUCTION":
+      return Boolean(
+        mods?.recipes?.view || mods?.inventory?.view || mods?.alerts?.update
+      );
     case "LOW_STOCK":
     case "OUT_OF_STOCK":
     case "REORDER_TRIGGER":
     case "NEAR_EXPIRY":
+    case "HIGH_STOCK_EXPIRY_WARNING":
       return Boolean(
         mods?.inventory?.view || mods?.products?.view || mods?.purchases?.view || mods?.alerts?.update
       );
@@ -4540,6 +5650,21 @@ function suggestNextUniqueBarcode(products, extraUsedBarcodes, excludeProductId)
 }
 
 // server/services/transactionService.ts
+var SAFE_ATTACHMENT_RE = /^data:(image\/(png|jpeg|jpg|gif|webp)|application\/pdf|text\/plain|text\/csv|application\/msword|application\/vnd\.openxmlformats-officedocument\.wordprocessingml\.document|application\/vnd\.ms-excel|application\/vnd\.openxmlformats-officedocument\.spreadsheetml\.sheet);base64,[A-Za-z0-9+/=]+$/i;
+function validateAttachmentDataUrl(dataUrl) {
+  if (!dataUrl) return void 0;
+  const trimmed = String(dataUrl).trim();
+  if (!trimmed) return void 0;
+  if (trimmed.length > 36e5) {
+    throw new Error("Attached document is too large (max ~2.5 MB)");
+  }
+  if (!SAFE_ATTACHMENT_RE.test(trimmed)) {
+    throw new Error(
+      "Unsupported attachment type. Allowed: PDF, Word (.doc/.docx), Excel (.xls/.xlsx), CSV, TXT, PNG, JPG, GIF, or WEBP."
+    );
+  }
+  return trimmed;
+}
 function findActiveRecipeForBranch(productId, branchId) {
   const db = getDb();
   const candidates = db.recipes.filter(
@@ -4711,10 +5836,22 @@ function computeSaleTotals(params) {
 function createPurchaseRecord(params) {
   const db = getDb();
   const normalizedItems = params.items.map(normalizeAndValidatePurchaseItem);
+  const safeAttachmentUrl = validateAttachmentDataUrl(params.attachmentDataUrl);
   const totalAmount = normalizedItems.reduce(
     (sum, item) => sum + Number(item.quantity) * Number(item.unitCost),
     0
   );
+  const linkedPr = params.purchaseRequestId ? (db.purchaseRequests || []).find(
+    (r) => r.id === params.purchaseRequestId && !r.deletedAt
+  ) : void 0;
+  if (params.purchaseRequestId && !linkedPr) {
+    throw new Error("Linked Purchase Request was not found");
+  }
+  if (linkedPr && linkedPr.status !== "ACCEPTED") {
+    throw new Error(
+      `Purchase Request ${linkedPr.requestCode} must be ACCEPTED before recording a purchase (current status: ${linkedPr.status})`
+    );
+  }
   const nowIso = (/* @__PURE__ */ new Date()).toISOString();
   const purchase = {
     id: uid("pur"),
@@ -4725,13 +5862,24 @@ function createPurchaseRecord(params) {
     totalAmount: Number(totalAmount.toFixed(2)),
     status: params.asDraft ? "DRAFT" : "PENDING_VERIFICATION",
     purchaseDate: params.purchaseDate || nowIso,
+    purchaseRequestId: linkedPr?.id,
+    purchaseRequestCode: linkedPr?.requestCode,
+    purchaseRequestOrderedBy: linkedPr?.requestedByName || params.purchaseRequestOrderedBy,
     notes: params.notes,
     attachmentName: params.attachmentName,
-    attachmentDataUrl: params.attachmentDataUrl,
+    attachmentDataUrl: safeAttachmentUrl,
     createdBy: params.actorName,
     createdAt: nowIso,
     deletedAt: null
   };
+  if (linkedPr) {
+    linkedPr.status = "PURCHASED";
+    linkedPr.linkedPurchaseId = purchase.id;
+    linkedPr.linkedGrnNumber = purchase.grnNumber;
+    linkedPr.purchasedById = params.actorId;
+    linkedPr.purchasedByName = params.actorName;
+    linkedPr.purchasedAt = nowIso;
+  }
   db.purchases.unshift(purchase);
   persist();
   return purchase;
@@ -4825,6 +5973,7 @@ function confirmPurchaseReceipt(params) {
     }
   }
   syncRecipesUsingIngredients(touchedIngredientIds, nowIso);
+  evaluateExpiryAndOverstockAlerts();
   if (!pur.verifiedBy) {
     pur.verifiedById = params.actorId;
     pur.verifiedBy = params.actorName;
@@ -4841,6 +5990,7 @@ function updatePurchaseReceipt(params) {
   const db = getDb();
   const pur = db.purchases.find((p) => p.id === params.purchaseId && !p.deletedAt);
   if (!pur) throw new Error("Purchase record not found");
+  const safeAttachmentUrl = params.attachmentDataUrl !== void 0 ? validateAttachmentDataUrl(params.attachmentDataUrl) : void 0;
   const normalizedItems = params.items.map(normalizeAndValidatePurchaseItem);
   const prev = {
     supplierName: pur.supplierName,
@@ -4948,7 +6098,7 @@ function updatePurchaseReceipt(params) {
     pur.attachmentName = params.attachmentName || void 0;
   }
   if (params.attachmentDataUrl !== void 0) {
-    pur.attachmentDataUrl = params.attachmentDataUrl || void 0;
+    pur.attachmentDataUrl = safeAttachmentUrl;
   }
   persist();
   return { purchase: pur, prev };
@@ -5310,6 +6460,144 @@ function softDeleteSaleTransaction(params) {
   persist();
   return sale;
 }
+function processSaleReturn(params) {
+  const db = getDb();
+  const sale = db.sales.find((s) => s.id === params.saleId && !s.deletedAt);
+  if (!sale) throw new Error("Sale record not found");
+  if (!Array.isArray(params.items) || params.items.length === 0) {
+    throw new Error("At least one return item and quantity is required");
+  }
+  const returnCode = `RET-${(/* @__PURE__ */ new Date()).getFullYear()}-${Date.now().toString().slice(-4)}`;
+  const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+  const cleanReason = String(params.reason || "Customer product return").trim();
+  const prevNetSubtotal = Math.max(
+    0,
+    sale.subtotal - (sale.discountAmount ?? sale.discount ?? 0)
+  );
+  const effectiveDiscountRatio = sale.subtotal > 0 ? Math.min(1, (sale.discountAmount ?? sale.discount ?? 0) / sale.subtotal) : 0;
+  const effectiveTaxRate = prevNetSubtotal > 0 ? sale.tax / prevNetSubtotal : 0.15;
+  const pendingReturnAdjustments = [];
+  const requestedByProduct = /* @__PURE__ */ new Map();
+  for (const line of params.items) {
+    const qty = Number(line.quantity);
+    if (!Number.isFinite(qty) || qty <= 0) continue;
+    requestedByProduct.set(
+      line.productId,
+      Number(((requestedByProduct.get(line.productId) || 0) + qty).toFixed(4))
+    );
+  }
+  if (requestedByProduct.size === 0) {
+    throw new Error("Please enter a positive return quantity for at least one product");
+  }
+  for (const [productId, reqQty] of requestedByProduct.entries()) {
+    const matchingLines = sale.items.filter((i) => i.productId === productId);
+    if (matchingLines.length === 0) {
+      throw new Error(`Product ${productId} was not part of invoice ${sale.invoiceNumber}`);
+    }
+    const nonRecipeLines = matchingLines.filter((i) => !i.recipeUsed);
+    if (nonRecipeLines.length === 0) {
+      const prodName = db.products.find((p) => p.id === productId)?.name || productId;
+      throw new Error(
+        `"${prodName}" is a recipe-prepared item and cannot be returned via non-recipe bar/direct return.`
+      );
+    }
+    const product = db.products.find((p) => p.id === productId && !p.deletedAt);
+    if (!product) {
+      throw new Error(`Product ${productId} no longer exists`);
+    }
+    const totalReturnable = Number(
+      nonRecipeLines.reduce((s, it) => s + Math.max(0, it.quantity - (it.returnedQty || 0)), 0).toFixed(4)
+    );
+    if (reqQty > totalReturnable + 1e-4) {
+      throw new Error(
+        `Cannot return ${reqQty} ${product.unit} of "${product.name}": only ${totalReturnable} ${product.unit} remaining returnable.`
+      );
+    }
+    let leftToAllocate = reqQty;
+    for (const saleItem of nonRecipeLines) {
+      if (leftToAllocate <= 0) break;
+      const lineAvail = Math.max(0, Number((saleItem.quantity - (saleItem.returnedQty || 0)).toFixed(4)));
+      if (lineAvail <= 0) continue;
+      const take = Math.min(lineAvail, leftToAllocate);
+      const lineGross = Number((take * saleItem.unitPrice).toFixed(2));
+      const lineDisc = Number((lineGross * effectiveDiscountRatio).toFixed(2));
+      const lineNet = Math.max(0, Number((lineGross - lineDisc).toFixed(2)));
+      const lineTax = Number((lineNet * effectiveTaxRate).toFixed(2));
+      const lineRefund = Number((lineNet + lineTax).toFixed(2));
+      const lineCogs = Number((take * saleItem.unitCost).toFixed(2));
+      pendingReturnAdjustments.push({
+        saleItem,
+        product,
+        qty: take,
+        lineGross,
+        lineDisc,
+        lineTax,
+        lineRefund,
+        lineCogs
+      });
+      leftToAllocate = Number((leftToAllocate - take).toFixed(4));
+    }
+  }
+  let totalRefundGross = 0;
+  let totalRefundDisc = 0;
+  let totalRefundTax = 0;
+  let totalRefundAmount = 0;
+  let totalRefundCogs = 0;
+  const recordItems = [];
+  for (const adj of pendingReturnAdjustments) {
+    adj.saleItem.returnedQty = Number(((adj.saleItem.returnedQty || 0) + adj.qty).toFixed(4));
+    adjustProductStock({
+      product: adj.product,
+      branchId: sale.branchId,
+      delta: adj.qty,
+      type: "SALE_RETURN",
+      reason: `Sale Return (${sale.invoiceNumber}): ${cleanReason}`,
+      reference: returnCode,
+      actorId: params.actorId,
+      actorName: params.actorName
+    });
+    totalRefundGross += adj.lineGross;
+    totalRefundDisc += adj.lineDisc;
+    totalRefundTax += adj.lineTax;
+    totalRefundAmount += adj.lineRefund;
+    totalRefundCogs += adj.lineCogs;
+    recordItems.push({
+      productId: adj.product.id,
+      productName: adj.product.name,
+      quantity: adj.qty,
+      unitPrice: adj.saleItem.unitPrice,
+      unitCost: adj.saleItem.unitCost,
+      refundAmount: adj.lineRefund
+    });
+  }
+  const returnRecord = {
+    id: uid("ret"),
+    returnCode,
+    items: recordItems,
+    refundSubtotal: Number(Math.max(0, totalRefundGross - totalRefundDisc).toFixed(2)),
+    refundTax: Number(totalRefundTax.toFixed(2)),
+    refundAmount: Number(totalRefundAmount.toFixed(2)),
+    refundCogs: Number(totalRefundCogs.toFixed(2)),
+    reason: cleanReason,
+    returnedById: params.actorId,
+    returnedByName: params.actorName,
+    returnedAt: nowIso
+  };
+  sale.subtotal = Math.max(0, Number((sale.subtotal - totalRefundGross).toFixed(2)));
+  sale.discountAmount = Math.max(
+    0,
+    Number(((sale.discountAmount ?? sale.discount ?? 0) - totalRefundDisc).toFixed(2))
+  );
+  sale.discount = sale.discountAmount;
+  sale.tax = Math.max(0, Number((sale.tax - totalRefundTax).toFixed(2)));
+  sale.totalAmount = Math.max(0, Number((sale.totalAmount - totalRefundAmount).toFixed(2)));
+  sale.totalCogs = Math.max(0, Number((sale.totalCogs - totalRefundCogs).toFixed(2)));
+  sale.returnedAmount = Number(((sale.returnedAmount || 0) + totalRefundAmount).toFixed(2));
+  if (!Array.isArray(sale.returns)) sale.returns = [];
+  sale.returns.unshift(returnRecord);
+  persist();
+  return { sale, returnRecord };
+}
 
 // server/routes/shared.ts
 function sanitizeUser(user) {
@@ -5407,13 +6695,19 @@ systemRouter.get("/public-config", (_req, res) => {
 });
 systemRouter.get("/bootstrap", requireAuth, (req, res) => {
   const db = getDb();
+  if (evaluateExpiryAndOverstockAlerts()) {
+    persist();
+  }
   const perms = req.authPermissions;
   const actor = req.authUser;
   const allowedIds = getUserAllowedBranchIds(actor, db);
   const allowedSet = new Set(allowedIds);
   const allBranchesAllowed = hasAllBranchAccess(actor, db);
+  const hasFullDashboard = Boolean(
+    perms.modules.dashboard?.view && perms.modules.dashboard?.create && perms.modules.dashboard?.update && perms.modules.dashboard?.delete && perms.modules.dashboard?.export
+  );
   const canSeeAllAllocations = Boolean(
-    perms.special?.viewAllStockAllocations || perms.modules.requisitions?.update || perms.modules.inventory?.update || perms.modules.reports?.view
+    hasFullDashboard || perms.special?.viewAllStockAllocations || perms.modules.requisitions?.update || perms.modules.inventory?.update || perms.modules.reports?.view
   );
   const allBranches = db.branches.filter((b) => !b.deletedAt);
   const canManageAllBranchRefs = Boolean(
@@ -5438,8 +6732,8 @@ systemRouter.get("/bootstrap", requireAuth, (req, res) => {
   res.json({
     user: actor,
     branches: canManageAllBranchRefs ? allBranches : allBranches.filter((b) => allowedSet.has(b.id)),
-    roles: perms.modules.roles.view || perms.modules.users.view || perms.modules.settings.view ? db.roles.filter((r) => !r.deletedAt) : [],
-    users: perms.modules.users.view || perms.modules.reports.view || canSeeAllAllocations ? activeUsers.filter(
+    roles: hasFullDashboard || perms.modules.roles.view || perms.modules.users.view || perms.modules.settings.view ? db.roles.filter((r) => !r.deletedAt) : [],
+    users: hasFullDashboard || perms.modules.users.view || perms.modules.reports.view || canSeeAllAllocations ? activeUsers.filter(
       (u) => allBranchesAllowed || allowedSet.has(u.branchId) || u.branchAccessMode === "SELECTED" && Array.isArray(u.allowedBranchIds) && u.allowedBranchIds.some((id) => allowedSet.has(id))
     ).map(sanitizeUser) : [],
     deviceSessions: perms.modules.settings.view ? db.deviceSessions.slice(0, 100) : [],
@@ -5459,9 +6753,13 @@ systemRouter.get("/bootstrap", requireAuth, (req, res) => {
     transfers: db.transfers.filter(
       (t) => !t.deletedAt && (allBranchesAllowed || allowedSet.has(t.fromBranchId) || allowedSet.has(t.toBranchId))
     ),
-    requisitions: perms.modules.requisitions?.view ? canSeeAllAllocations ? allReqs : allReqs.filter((r) => r.requestedById === actor.id) : [],
-    allocations: perms.modules.requisitions?.view || perms.modules.sales?.create || perms.modules.recipes?.view || canSeeAllAllocations ? canSeeAllAllocations ? allAllocs : allAllocs.filter((a) => a.salesPersonId === actor.id) : [],
-    auditLogs: perms.modules.auditLogs.view || perms.modules.reports.view ? (allBranchesAllowed ? db.auditLogs : db.auditLogs.filter(
+    requisitions: hasFullDashboard || perms.modules.requisitions?.view ? canSeeAllAllocations ? allReqs : allReqs.filter((r) => r.requestedById === actor.id) : [],
+    allocations: hasFullDashboard || perms.modules.requisitions?.view || perms.modules.sales?.create || perms.modules.recipes?.view || canSeeAllAllocations ? canSeeAllAllocations ? allAllocs : allAllocs.filter((a) => a.salesPersonId === actor.id) : [],
+    purchaseRequests: hasFullDashboard || perms.modules.inventory?.view || perms.modules.purchases?.view || perms.modules.alerts?.view ? (db.purchaseRequests || []).filter(
+      (pr) => !pr.deletedAt && (allBranchesAllowed || allowedSet.has(pr.branchId))
+    ) : [],
+    recipeProductions: hasFullDashboard || perms.modules.recipes?.view || perms.modules.products?.view ? (db.recipeProductions || []).filter((rp) => allBranchesAllowed || allowedSet.has(rp.branchId)).slice(0, 500) : [],
+    auditLogs: hasFullDashboard || perms.modules.auditLogs.view || perms.modules.reports.view ? (allBranchesAllowed ? db.auditLogs : db.auditLogs.filter(
       (l) => isAuditLogInBranchScope(l, allBranches, usersById, allowedSet)
     )).slice(0, 500) : [],
     alerts: db.alerts.filter(
@@ -5712,6 +7010,24 @@ systemRouter.get("/search", requireAuth, (req, res) => {
       }
     }
   }
+  if (perms.modules.inventory.view || perms.modules.purchases.view) {
+    for (const pr of (db.purchaseRequests || []).filter(
+      (x) => !x.deletedAt && (allBranchesAllowed || allowedSet.has(x.branchId))
+    )) {
+      const itemsMatch = (pr.items || []).some(
+        (it) => it.materialName.toLowerCase().includes(q) || (it.sku || "").toLowerCase().includes(q)
+      );
+      if (pr.requestCode.toLowerCase().includes(q) || pr.materialName.toLowerCase().includes(q) || (pr.requestedByName || "").toLowerCase().includes(q) || itemsMatch) {
+        results.push({
+          id: pr.id,
+          entityType: "Purchase Request",
+          title: `${pr.requestCode} \u2014 ${pr.materialName}`,
+          subtitle: `${pr.requestedQty} ${pr.unit} \xB7 ${pr.requestedByName} \xB7 ${pr.status}`,
+          route: "/inventory?tab=purchaseRequests"
+        });
+      }
+    }
+  }
   if (perms.modules.inventory.view) {
     for (const m of db.movements.filter((x) => allBranchesAllowed || allowedSet.has(x.branchId)).slice(0, 150)) {
       if (m.reference.toLowerCase().includes(q) || m.reason.toLowerCase().includes(q)) {
@@ -5943,6 +7259,7 @@ adminRouter.post("/audit-logs/prune", requireAuth, requirePermission("auditLogs"
   const before = db.auditLogs.length;
   db.auditLogs = db.auditLogs.filter((a) => new Date(a.createdAt).getTime() >= cutoff);
   const removed = before - db.auditLogs.length;
+  setAuditPruneCutoff(new Date(cutoff).toISOString());
   addAuditLog({
     eventName: "Audit Retention Applied",
     description: `Pruned ${removed} audit log entries older than ${retentionDays} days.`,
@@ -5976,7 +7293,10 @@ adminRouter.put("/settings", requireAuth, requirePermission("settings", "update"
     },
     theme: { ...db.config.theme, ...next.theme || {} },
     notifications: { ...db.config.notifications, ...next.notifications || {} },
-    backup: { ...db.config.backup, ...next.backup || {} }
+    backup: { ...db.config.backup, ...next.backup || {} },
+    sales: { ...db.config.sales || {}, ...next.sales || {} },
+    purchases: { ...db.config.purchases || {}, ...next.purchases || {} },
+    recipes: { ...db.config.recipes || {}, ...next.recipes || {} }
   };
   const changes = [];
   if (prev.company.name !== db.config.company.name) {
@@ -6015,6 +7335,24 @@ adminRouter.put("/settings", requireAuth, requirePermission("settings", "update"
   if ((prev.theme.buttonColor || "") !== (db.config.theme.buttonColor || "")) {
     changes.push(`Button Color: ${prev.theme.buttonColor || "Default"} \u2192 ${db.config.theme.buttonColor || "Default"}`);
   }
+  if ((prev.theme.headingColor || "") !== (db.config.theme.headingColor || "")) {
+    changes.push(`Heading & Breadcrumb Color: ${prev.theme.headingColor || "Inherit Primary"} \u2192 ${db.config.theme.headingColor || "Inherit Primary"}`);
+  }
+  if ((prev.theme.cardBorderColor || "") !== (db.config.theme.cardBorderColor || "")) {
+    changes.push(`Card Border Color: ${prev.theme.cardBorderColor || "Default"} \u2192 ${db.config.theme.cardBorderColor || "Default"}`);
+  }
+  if ((prev.theme.cardBorderDisplay || "hairline") !== (db.config.theme.cardBorderDisplay || "hairline")) {
+    changes.push(`Card Display Method: ${prev.theme.cardBorderDisplay || "hairline"} \u2192 ${db.config.theme.cardBorderDisplay || "hairline"}`);
+  }
+  if ((prev.theme.cardBgColor || "") !== (db.config.theme.cardBgColor || "")) {
+    changes.push(`Card Surface Color: ${prev.theme.cardBgColor || "Default"} \u2192 ${db.config.theme.cardBgColor || "Default"}`);
+  }
+  if ((prev.theme.tableBorderColor || "") !== (db.config.theme.tableBorderColor || "")) {
+    changes.push(`Table Border Color: ${prev.theme.tableBorderColor || "Default"} \u2192 ${db.config.theme.tableBorderColor || "Default"}`);
+  }
+  if ((prev.theme.tableHeaderTextColor || "") !== (db.config.theme.tableHeaderTextColor || "")) {
+    changes.push(`Table Header Color: ${prev.theme.tableHeaderTextColor || "Default"} \u2192 ${db.config.theme.tableHeaderTextColor || "Default"}`);
+  }
   if ((prev.theme.backgroundColor || "") !== (db.config.theme.backgroundColor || "")) {
     changes.push(`Background Color: ${prev.theme.backgroundColor || "Default"} \u2192 ${db.config.theme.backgroundColor || "Default"}`);
   }
@@ -6031,10 +7369,19 @@ adminRouter.put("/settings", requireAuth, requirePermission("settings", "update"
     changes.push(`SMS Gateway updated (${db.config.sms.providerName})`);
   }
   if (JSON.stringify(prev.notifications) !== JSON.stringify(db.config.notifications)) {
+    db.config.notifications.highStockExpiryThreshold = Math.max(
+      1,
+      Number(db.config.notifications.highStockExpiryThreshold ?? 100)
+    );
+    db.config.notifications.highStockExpiryIntervalDays = Math.max(
+      1,
+      Number(db.config.notifications.highStockExpiryIntervalDays ?? 2)
+    );
     changes.push(
-      `Alert Rules updated (Default Reorder: ${db.config.notifications.defaultReorderLevel ?? 10}, Near Expiry: ${db.config.notifications.nearExpiryDays}d)`
+      `Alert Rules updated (Default Reorder: ${db.config.notifications.defaultReorderLevel ?? 10}, Near Expiry: ${db.config.notifications.nearExpiryDays}d, High-Qty Pre-Expiry: >${db.config.notifications.highStockExpiryThreshold} every ${db.config.notifications.highStockExpiryIntervalDays}d)`
     );
   }
+  evaluateExpiryAndOverstockAlerts();
   addAuditLog({
     eventName: "System Configuration Changes",
     description: changes.length > 0 ? `Updated system configuration: ${changes.join("; ")}.` : `Saved system configuration settings.`,
@@ -6131,6 +7478,7 @@ adminRouter.post("/database/reconnect", requireAuth, requirePermission("settings
     dotenv.config({ path: envPath, override: true });
   }
   const result = await initDb();
+  await syncRequestContextAfterReconnect();
   const status = getStorageStatus();
   addAuditLog({
     eventName: "Database Reconnect Tested",
@@ -7157,6 +8505,7 @@ inventoryRouter.post("/inventory/receive", requireAuth, requirePermission("inven
       expiryDate: expiryDate || null,
       deletedAt: null
     });
+    evaluateExpiryAndOverstockAlerts();
   }
   const branchName = db.branches.find((b) => b.id === branchId)?.name || branchId;
   addAuditLog({
@@ -7300,10 +8649,324 @@ inventoryRouter.post("/inventory/transfer", requireAuth, requirePermission("inve
   persist();
   res.status(201).json({ transfer, product });
 });
+inventoryRouter.get("/purchase-requests", requireAuth, (req, res) => {
+  const perms = req.authPermissions;
+  if (!perms.modules.inventory?.view && !perms.modules.purchases?.view && !perms.modules.alerts?.view) {
+    res.status(403).json({ error: "Permission denied to view purchase requests" });
+    return;
+  }
+  const db = getDb();
+  const actor = req.authUser;
+  const allBranchesAllowed = hasAllBranchAccess(actor, db);
+  const allowedSet = new Set(getUserAllowedBranchIds(actor, db));
+  const list = (db.purchaseRequests || []).filter(
+    (r) => !r.deletedAt && (allBranchesAllowed || allowedSet.has(r.branchId))
+  );
+  res.json({ purchaseRequests: list });
+});
+function generateNextRfqCode(existing) {
+  let maxNum = 0;
+  for (const r of existing || []) {
+    const match = String(r.requestCode || "").trim().match(/^RFQ(\d+)$/i);
+    if (match) {
+      const n = Number(match[1]);
+      if (Number.isFinite(n) && n > maxNum) maxNum = n;
+    }
+  }
+  return `RFQ${String(maxNum + 1).padStart(5, "0")}`;
+}
+inventoryRouter.post("/purchase-requests", requireAuth, (req, res) => {
+  const perms = req.authPermissions;
+  if (!perms.modules.inventory?.create && !perms.modules.inventory?.update) {
+    res.status(403).json({ error: "Permission denied: inventory purchase request privilege required" });
+    return;
+  }
+  const body = req.body;
+  const branchId = body.branchId ? String(body.branchId) : "";
+  if (!branchId) {
+    res.status(400).json({ error: "Target branch is required" });
+    return;
+  }
+  if (!assertBranchAccess(req, res, branchId)) return;
+  const db = getDb();
+  const branch = db.branches.find((b) => b.id === branchId && !b.deletedAt);
+  if (!branch) {
+    res.status(404).json({ error: "Branch not found" });
+    return;
+  }
+  let safeAttachmentDataUrl;
+  try {
+    safeAttachmentDataUrl = validateAttachmentDataUrl(body.attachmentDataUrl);
+  } catch (err) {
+    res.status(400).json({ error: err.message || "Invalid attachment file" });
+    return;
+  }
+  const cleanAttachmentName = safeAttachmentDataUrl && body.attachmentName ? String(body.attachmentName).trim() : void 0;
+  const rawItems = Array.isArray(body.items) && body.items.length > 0 ? body.items : [
+    {
+      isNewMaterial: !body.productId,
+      productId: body.productId,
+      materialName: body.materialName,
+      sku: body.sku,
+      categoryId: body.categoryId,
+      unit: body.unit,
+      requestedQty: body.requestedQty,
+      estimatedUnitPrice: body.estimatedUnitPrice
+    }
+  ];
+  const normalizedItems = [];
+  for (let idx = 0; idx < rawItems.length; idx += 1) {
+    const line = rawItems[idx];
+    const isNew = Boolean(line.isNewMaterial) || !line.productId;
+    const qtyVal = Number(line.requestedQty);
+    if (!Number.isFinite(qtyVal) || qtyVal <= 0) {
+      res.status(400).json({ error: `Line #${idx + 1}: Requested quantity must be greater than 0` });
+      return;
+    }
+    let parsedPrice;
+    if (line.estimatedUnitPrice !== void 0 && line.estimatedUnitPrice !== null && String(line.estimatedUnitPrice).trim() !== "") {
+      const pVal = Number(line.estimatedUnitPrice);
+      if (!Number.isFinite(pVal) || pVal < 0) {
+        res.status(400).json({ error: `Line #${idx + 1}: Optional estimated price must be 0 or greater` });
+        return;
+      }
+      parsedPrice = Number(pVal.toFixed(2));
+    }
+    if (!isNew) {
+      const prod = db.products.find((p) => p.id === String(line.productId) && !p.deletedAt);
+      if (!prod) {
+        res.status(404).json({ error: `Line #${idx + 1}: Selected raw material was not found` });
+        return;
+      }
+      const cat = db.categories.find((c) => c.id === prod.categoryId && !c.deletedAt);
+      normalizedItems.push({
+        id: uid("pritm"),
+        isNewMaterial: false,
+        productId: prod.id,
+        materialName: prod.name,
+        sku: prod.sku,
+        categoryId: prod.categoryId,
+        categoryName: cat?.name,
+        unit: String(line.unit || prod.unit || "KG").trim() || prod.unit,
+        requestedQty: Number(qtyVal.toFixed(4)),
+        estimatedUnitPrice: parsedPrice,
+        notes: line.notes ? String(line.notes).trim() : void 0
+      });
+    } else {
+      const cleanName = String(line.materialName || "").trim();
+      if (!cleanName) {
+        res.status(400).json({ error: `Line #${idx + 1}: New raw material name is required` });
+        return;
+      }
+      const fallbackRawCat = db.categories.find((c) => !c.deletedAt && c.categoryType === "RAW_MATERIAL") || db.categories.find((c) => !c.deletedAt);
+      const catId = String(line.categoryId || fallbackRawCat?.id || "").trim();
+      const cat = db.categories.find((c) => c.id === catId && !c.deletedAt);
+      if (!cat) {
+        res.status(400).json({ error: `Line #${idx + 1}: Valid category is required for "${cleanName}"` });
+        return;
+      }
+      const cleanUnit = String(line.unit || "KG").trim() || "KG";
+      normalizedItems.push({
+        id: uid("pritm"),
+        isNewMaterial: true,
+        productId: void 0,
+        materialName: cleanName,
+        sku: line.sku ? String(line.sku).trim().toUpperCase() : void 0,
+        categoryId: cat.id,
+        categoryName: cat.name,
+        unit: cleanUnit,
+        requestedQty: Number(qtyVal.toFixed(4)),
+        estimatedUnitPrice: parsedPrice,
+        notes: line.notes ? String(line.notes).trim() : void 0
+      });
+    }
+  }
+  const cleanDeliveryEnd = body.deliveryEndDate && String(body.deliveryEndDate).trim() ? String(body.deliveryEndDate).trim() : void 0;
+  if (!Array.isArray(db.purchaseRequests)) db.purchaseRequests = [];
+  const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+  const requestCode = generateNextRfqCode(db.purchaseRequests);
+  const firstItem = normalizedItems[0];
+  const uniqueUnits = Array.from(new Set(normalizedItems.map((i) => i.unit)));
+  const totalRequestedQty = Number(
+    normalizedItems.reduce((sum, i) => sum + i.requestedQty, 0).toFixed(4)
+  );
+  const materialSummary = normalizedItems.map((i) => i.materialName).join(", ");
+  const pr = {
+    id: uid("preq"),
+    requestCode,
+    productId: normalizedItems.length === 1 ? firstItem.productId : void 0,
+    materialName: materialSummary,
+    sku: normalizedItems.map((i) => i.sku).filter(Boolean).join(", "),
+    categoryId: firstItem.categoryId,
+    branchId: branch.id,
+    requestedQty: totalRequestedQty,
+    unit: uniqueUnits.length === 1 ? uniqueUnits[0] : "items",
+    estimatedUnitPrice: normalizedItems.length === 1 ? firstItem.estimatedUnitPrice : void 0,
+    items: normalizedItems,
+    deliveryEndDate: cleanDeliveryEnd,
+    notes: String(body.notes || "").trim(),
+    attachmentName: cleanAttachmentName,
+    attachmentDataUrl: safeAttachmentDataUrl,
+    status: "PENDING",
+    requestedById: req.authUser.id,
+    requestedByName: req.authUser.fullName,
+    createdAt: nowIso,
+    deletedAt: null
+  };
+  db.purchaseRequests.unshift(pr);
+  const itemsText = normalizedItems.map(
+    (it) => `${it.materialName}${it.isNewMaterial ? " [New]" : ""} (${it.requestedQty} ${it.unit}${it.estimatedUnitPrice !== void 0 ? ` @ ${it.estimatedUnitPrice.toLocaleString()} ETB` : ""})`
+  ).join(", ");
+  pushAlert({
+    type: "REORDER_TRIGGER",
+    severity: "WARNING",
+    title: `Purchase Request ${pr.requestCode} (${branch.name}): ${normalizedItems.length === 1 ? firstItem.materialName : `${normalizedItems.length} Materials`}`,
+    message: `${req.authUser.fullName} requested ${itemsText} for ${branch.name}${cleanDeliveryEnd ? ` \xB7 Needed by ${cleanDeliveryEnd}` : ""}.`,
+    productId: firstItem.productId,
+    branchId: branch.id
+  });
+  addAuditLog({
+    eventName: "Purchase Request Created",
+    description: `Created Purchase Request ${pr.requestCode} for "${branch.name}": ${itemsText}${cleanDeliveryEnd ? `, Delivery End Date: ${cleanDeliveryEnd}` : ""}${cleanAttachmentName ? ` [Attachment: ${cleanAttachmentName}]` : ""}.`,
+    actorId: req.authUser.id,
+    actorName: req.authUser.fullName,
+    action: "Purchase Request Created",
+    impactedEntity: pr.requestCode,
+    module: "Inventory",
+    ...parseClientMeta(req)
+  });
+  persist();
+  res.status(201).json(pr);
+});
+inventoryRouter.put("/purchase-requests/:id/review", requireAuth, (req, res) => {
+  const perms = req.authPermissions;
+  if (!perms.modules.purchases?.update && !perms.modules.purchases?.create) {
+    res.status(403).json({ error: "Permission denied: Purchasing Officer privilege required to review purchase requests" });
+    return;
+  }
+  const db = getDb();
+  const pr = (db.purchaseRequests || []).find((r) => r.id === req.params.id && !r.deletedAt);
+  if (!pr) {
+    res.status(404).json({ error: "Purchase request not found" });
+    return;
+  }
+  if (!assertBranchAccess(req, res, pr.branchId)) return;
+  if (pr.status !== "PENDING") {
+    res.status(400).json({ error: `Purchase request ${pr.requestCode} is already ${pr.status}` });
+    return;
+  }
+  const { decision, acceptedDeliveryDate, reviewNotes, itemReviews } = req.body;
+  if (decision !== "ACCEPTED" && decision !== "REJECTED") {
+    res.status(400).json({ error: "decision must be ACCEPTED or REJECTED" });
+    return;
+  }
+  if (!Array.isArray(pr.items) || pr.items.length === 0) {
+    pr.items = [
+      {
+        id: `${pr.id}-item-0`,
+        isNewMaterial: !pr.productId,
+        productId: pr.productId,
+        materialName: pr.materialName,
+        sku: pr.sku,
+        categoryId: pr.categoryId,
+        unit: pr.unit,
+        requestedQty: pr.requestedQty,
+        estimatedUnitPrice: pr.estimatedUnitPrice
+      }
+    ];
+  }
+  if (decision === "ACCEPTED") {
+    if (Array.isArray(itemReviews) && itemReviews.length > 0) {
+      for (let i = 0; i < pr.items.length; i += 1) {
+        const it = pr.items[i];
+        const match = itemReviews.find((rv) => rv.id && rv.id === it.id) || itemReviews.find((rv) => rv.index === i);
+        if (match) {
+          const isAcc = Boolean(match.accepted);
+          if (isAcc) {
+            const q = Number(match.acceptedQty ?? it.requestedQty);
+            if (!Number.isFinite(q) || q <= 0) {
+              res.status(400).json({
+                error: `Accepted quantity must be greater than 0 for "${it.materialName}"`
+              });
+              return;
+            }
+            it.accepted = true;
+            it.acceptedQty = Number(q.toFixed(4));
+          } else {
+            it.accepted = false;
+            it.acceptedQty = 0;
+          }
+        } else {
+          it.accepted = false;
+          it.acceptedQty = 0;
+        }
+      }
+    } else {
+      for (const it of pr.items) {
+        it.accepted = true;
+        it.acceptedQty = it.requestedQty;
+      }
+    }
+    const acceptedItems = pr.items.filter((it) => it.accepted && (it.acceptedQty ?? 0) > 0);
+    if (acceptedItems.length === 0) {
+      res.status(400).json({
+        error: "Select at least one material with a positive accepted quantity to accept this request"
+      });
+      return;
+    }
+    pr.acceptedTotalQty = Number(
+      acceptedItems.reduce((sum, it) => sum + Number(it.acceptedQty ?? 0), 0).toFixed(4)
+    );
+  } else {
+    for (const it of pr.items) {
+      it.accepted = false;
+      it.acceptedQty = 0;
+    }
+    pr.acceptedTotalQty = 0;
+  }
+  const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+  pr.status = decision;
+  pr.reviewedById = req.authUser.id;
+  pr.reviewedByName = req.authUser.fullName;
+  pr.reviewedAt = nowIso;
+  if (acceptedDeliveryDate !== void 0 && String(acceptedDeliveryDate).trim()) {
+    pr.acceptedDeliveryDate = String(acceptedDeliveryDate).trim();
+  }
+  if (reviewNotes !== void 0) {
+    pr.reviewNotes = String(reviewNotes).trim();
+  }
+  const acceptedSummary = decision === "ACCEPTED" ? pr.items.filter((it) => it.accepted).map((it) => `${it.materialName}: ${it.acceptedQty} ${it.unit}`).join(", ") : `${pr.materialName} (${pr.requestedQty} ${pr.unit})`;
+  addAuditLog({
+    eventName: `Purchase Request ${decision === "ACCEPTED" ? "Accepted" : "Rejected"}`,
+    description: `Purchasing Officer ${req.authUser.fullName} ${decision.toLowerCase()} Purchase Request ${pr.requestCode} (${acceptedSummary})${pr.acceptedDeliveryDate ? ` \xB7 Delivery Date: ${pr.acceptedDeliveryDate}` : ""}${pr.reviewNotes ? ` \xB7 ${pr.reviewNotes}` : ""}.`,
+    actorId: req.authUser.id,
+    actorName: req.authUser.fullName,
+    action: decision === "ACCEPTED" ? "Purchase Request Accepted" : "Purchase Request Rejected",
+    impactedEntity: pr.requestCode,
+    module: "Purchases",
+    ...parseClientMeta(req)
+  });
+  persist();
+  res.json(pr);
+});
 
 // server/routes/recipes.routes.ts
 import { Router as Router6 } from "express";
 var recipesRouter = Router6();
+recipesRouter.get("/recipes/productions", requireAuth, requirePermission("recipes", "view"), (req, res) => {
+  const db = getDb();
+  const actor = req.authUser;
+  const allBranchesAllowed = hasAllBranchAccess(actor, db);
+  const allowedSet = new Set(getUserAllowedBranchIds(actor, db));
+  const filterOverride = req.query.manualOverride;
+  const list = (db.recipeProductions || []).filter((rp) => {
+    if (!allBranchesAllowed && !allowedSet.has(rp.branchId)) return false;
+    if (filterOverride === "true" && !rp.manualOverride) return false;
+    if (filterOverride === "false" && rp.manualOverride) return false;
+    return true;
+  });
+  res.json({ productions: list });
+});
 function canPrepareRecipe(req) {
   const perms = req.authPermissions;
   if (!perms) return false;
@@ -7425,16 +9088,6 @@ recipesRouter.post("/recipes", requireAuth, requirePermission("recipes", "create
     deletedAt: null
   };
   db.recipes.unshift(recipe);
-  addAuditLog({
-    eventName: "Recipe Created",
-    description: `Configured recipe & product "${recipe.name}" (Category: ${fallbackProductCategory?.name || targetProduct.categoryId}, SKU: ${targetProduct.sku}, Yield: ${recipe.outputYieldQty} ${recipe.outputUnit}, Ingredient Cost: ${unitCost.toFixed(2)} ETB/${recipe.outputUnit}, Selling Price: ${resolvedSellingPrice.toFixed(2)} ETB \u2014 ${formatProfitLossLabel(resolvedSellingPrice, unitCost)}, Branches: ${scopeLabel}).`,
-    actorId: req.authUser.id,
-    actorName: req.authUser.fullName,
-    action: "Recipe Created",
-    impactedEntity: recipe.name,
-    module: "Recipes",
-    ...parseClientMeta(req)
-  });
   let initialProduction;
   const initCount = Number(initialBatches || 0);
   if (initCount > 0) {
@@ -7467,16 +9120,6 @@ recipesRouter.post("/recipes", requireAuth, requirePermission("recipes", "create
         actorId: req.authUser.id,
         actorName: req.authUser.fullName
       });
-      addAuditLog({
-        eventName: "Recipe Production Executed",
-        description: `Prepared ${initialProduction.producedUnits} ${recipe.outputUnit} of "${initialProduction.finishedProduct.name}" via "${recipe.name}" (${initialProduction.reference}).`,
-        actorId: req.authUser.id,
-        actorName: req.authUser.fullName,
-        action: "Recipe Production Executed",
-        impactedEntity: recipe.name,
-        module: "Recipes",
-        ...parseClientMeta(req)
-      });
     } catch (err) {
       db.recipes = db.recipes.filter((r) => r.id !== recipe.id);
       if (autoCreatedProductId) {
@@ -7485,6 +9128,28 @@ recipesRouter.post("/recipes", requireAuth, requirePermission("recipes", "create
       res.status(400).json({ error: err.message });
       return;
     }
+  }
+  addAuditLog({
+    eventName: "Recipe Created",
+    description: `Configured recipe & product "${recipe.name}" (Category: ${fallbackProductCategory?.name || targetProduct.categoryId}, SKU: ${targetProduct.sku}, Yield: ${recipe.outputYieldQty} ${recipe.outputUnit}, Ingredient Cost: ${unitCost.toFixed(2)} ETB/${recipe.outputUnit}, Selling Price: ${resolvedSellingPrice.toFixed(2)} ETB \u2014 ${formatProfitLossLabel(resolvedSellingPrice, unitCost)}, Branches: ${scopeLabel}).`,
+    actorId: req.authUser.id,
+    actorName: req.authUser.fullName,
+    action: "Recipe Created",
+    impactedEntity: recipe.name,
+    module: "Recipes",
+    ...parseClientMeta(req)
+  });
+  if (initialProduction) {
+    addAuditLog({
+      eventName: "Recipe Production Executed",
+      description: `Prepared ${initialProduction.producedUnits} ${recipe.outputUnit} of "${initialProduction.finishedProduct.name}" via "${recipe.name}" (${initialProduction.reference}).`,
+      actorId: req.authUser.id,
+      actorName: req.authUser.fullName,
+      action: "Recipe Production Executed",
+      impactedEntity: recipe.name,
+      module: "Recipes",
+      ...parseClientMeta(req)
+    });
   }
   persist();
   res.status(201).json(initialProduction ? { ...recipe, initialProduction } : recipe);
@@ -7633,11 +9298,11 @@ recipesRouter.post("/recipes/:id/produce", requireAuth, (req, res) => {
     });
     const branchName = db.branches.find((b) => b.id === targetBranch)?.name || targetBranch;
     addAuditLog({
-      eventName: "Recipe Production Executed",
-      description: `Prepared ${result.producedUnits} ${recipe.outputUnit} of "${result.finishedProduct.name}" at "${branchName}" via "${recipe.name}" (${result.reference}). Reduced raw materials & updated Products stock to ${result.finishedProduct.branchStockAfter} ${result.finishedProduct.unit}.`,
+      eventName: result.productionRecord.manualOverride ? "Recipe Production Executed (Manual Override)" : "Recipe Production Executed",
+      description: `Prepared ${result.producedUnits} ${recipe.outputUnit} of "${result.finishedProduct.name}" at "${branchName}" via "${recipe.name}" (${result.reference})${result.productionRecord.manualOverride ? " using Manual Override from Available Raw Material without deducting Store stock" : ""}. Updated Products stock to ${result.finishedProduct.branchStockAfter} ${result.finishedProduct.unit}.`,
       actorId: req.authUser.id,
       actorName: req.authUser.fullName,
-      action: "Recipe Production Executed",
+      action: result.productionRecord.manualOverride ? "Recipe Production (Manual Override)" : "Recipe Production Executed",
       impactedEntity: recipe.name,
       module: "Recipes",
       ...parseClientMeta(req)
@@ -7700,35 +9365,92 @@ requisitionsRouter.get("/requisitions", requireAuth, requirePermission("requisit
   });
 });
 requisitionsRouter.post("/requisitions", requireAuth, requirePermission("requisitions", "create"), (req, res) => {
-  const { productId, branchId, requestedQty, notes } = req.body;
-  if (!productId || !branchId || !requestedQty || Number(requestedQty) <= 0) {
-    res.status(400).json({ error: "Raw material, branch, and positive quantity are required" });
+  const { productId, branchId, requestedQty, notes, items } = req.body;
+  const resolvedBranchId = String(branchId || "").trim();
+  if (!resolvedBranchId) {
+    res.status(400).json({ error: "Source branch is required" });
     return;
   }
-  if (!assertBranchAccess(req, res, String(branchId))) return;
+  if (!assertBranchAccess(req, res, resolvedBranchId)) return;
+  const isBatch = Array.isArray(items);
+  const rawLines = isBatch ? items : [{ productId, requestedQty, notes }];
+  if (!rawLines || rawLines.length === 0) {
+    res.status(400).json({ error: "At least one raw material line is required" });
+    return;
+  }
   try {
     const db = getDb();
-    const record = createStockRequisition({
-      productId: String(productId),
-      branchId: String(branchId),
-      requestedQty: Number(requestedQty),
-      notes: String(notes || ""),
-      actorId: req.authUser.id,
-      actorName: req.authUser.fullName
-    });
-    const prodName = db.products.find((p) => p.id === record.productId)?.name || record.productId;
-    const branchName = db.branches.find((b) => b.id === record.branchId)?.name || record.branchId;
-    addAuditLog({
-      eventName: "Raw Material Requested",
-      description: `${req.authUser.fullName} requested ${record.requestedQty} ${record.unit} of "${prodName}" from "${branchName}" (${record.requestCode}).`,
-      actorId: req.authUser.id,
-      actorName: req.authUser.fullName,
-      action: "Raw Material Request Submitted",
-      impactedEntity: `${record.requestCode} \u2014 ${prodName}`,
-      module: "Inventory",
-      ...parseClientMeta(req)
-    });
-    res.status(201).json(record);
+    const branch = db.branches.find((b) => b.id === resolvedBranchId && !b.deletedAt);
+    if (!branch) {
+      res.status(400).json({ error: "Selected branch not found" });
+      return;
+    }
+    const validatedLines = [];
+    for (let i = 0; i < rawLines.length; i++) {
+      const line = rawLines[i];
+      const pId = String(line?.productId || "").trim();
+      const qty = Number(line?.requestedQty);
+      if (!pId || !Number.isFinite(qty) || qty <= 0) {
+        res.status(400).json({
+          error: `Line #${i + 1}: Raw material and positive quantity are required`
+        });
+        return;
+      }
+      const prod = db.products.find((p) => p.id === pId && !p.deletedAt);
+      if (!prod) {
+        res.status(400).json({ error: `Line #${i + 1}: Requested raw material not found` });
+        return;
+      }
+      validatedLines.push({
+        productId: prod.id,
+        requestedQty: Number(qty.toFixed(4)),
+        notes: String(line?.notes ?? notes ?? "").trim(),
+        prodName: prod.name
+      });
+    }
+    const createdReversed = [...validatedLines].reverse().map(
+      (line) => createStockRequisition({
+        productId: line.productId,
+        branchId: resolvedBranchId,
+        requestedQty: line.requestedQty,
+        notes: line.notes,
+        actorId: req.authUser.id,
+        actorName: req.authUser.fullName
+      })
+    );
+    const created = createdReversed.reverse();
+    const branchName = branch.name || resolvedBranchId;
+    if (created.length === 1) {
+      const record = created[0];
+      const prodName = validatedLines[0].prodName;
+      addAuditLog({
+        eventName: "Raw Material Requested",
+        description: `${req.authUser.fullName} requested ${record.requestedQty} ${record.unit} of "${prodName}" from "${branchName}" (${record.requestCode}).`,
+        actorId: req.authUser.id,
+        actorName: req.authUser.fullName,
+        action: "Raw Material Request Submitted",
+        impactedEntity: `${record.requestCode} \u2014 ${prodName}`,
+        module: "Inventory",
+        ...parseClientMeta(req)
+      });
+    } else {
+      const summaryText = created.map((r, idx) => `${r.requestCode}: ${r.requestedQty} ${r.unit} ${validatedLines[idx].prodName}`).join("; ");
+      addAuditLog({
+        eventName: "Raw Materials Requested (Multi-Line)",
+        description: `${req.authUser.fullName} requested ${created.length} raw materials from "${branchName}": ${summaryText}.`,
+        actorId: req.authUser.id,
+        actorName: req.authUser.fullName,
+        action: "Multi-Line Raw Material Request Submitted",
+        impactedEntity: `${created.length} Requisitions (${created.map((r) => r.requestCode).join(", ")})`,
+        module: "Inventory",
+        ...parseClientMeta(req)
+      });
+    }
+    if (isBatch) {
+      res.status(201).json({ requisitions: created, count: created.length });
+    } else {
+      res.status(201).json(created[0]);
+    }
   } catch (err) {
     res.status(400).json({ error: err.message });
   }
@@ -8161,10 +9883,25 @@ rolesUsersRouter.post("/users", requireAuth, requirePermission("users", "create"
     return;
   }
   const db = getDb();
+  const normalizedUsername = String(username).trim().toLowerCase();
+  const normalizedEmail = String(email).trim().toLowerCase();
+  const normalizedPhone = normalizeEthiopianPhone(String(phone));
   if (db.users.some(
-    (u) => !u.deletedAt && (u.username.toLowerCase() === String(username).toLowerCase() || u.email.toLowerCase() === String(email).toLowerCase())
+    (u) => !u.deletedAt && u.username.trim().toLowerCase() === normalizedUsername
   )) {
-    res.status(409).json({ error: "Username or email already exists" });
+    res.status(409).json({ error: "Username already exists. Please choose a unique username." });
+    return;
+  }
+  if (db.users.some(
+    (u) => !u.deletedAt && u.email.trim().toLowerCase() === normalizedEmail
+  )) {
+    res.status(409).json({ error: "Email address already exists. Each user must have a unique email." });
+    return;
+  }
+  if (db.users.some(
+    (u) => !u.deletedAt && normalizeEthiopianPhone(u.phone || "") === normalizedPhone
+  )) {
+    res.status(409).json({ error: "Phone number already exists. Each user must have a unique phone number." });
     return;
   }
   const targetRole = db.roles.find((r) => r.id === String(roleId) && !r.deletedAt);
@@ -8183,7 +9920,7 @@ rolesUsersRouter.post("/users", requireAuth, requirePermission("users", "create"
     fullName: String(fullName).trim(),
     username: String(username).trim(),
     email: String(email).trim(),
-    phone: normalizeEthiopianPhone(phone),
+    phone: normalizedPhone,
     passwordHash: bcrypt3.hashSync(password, 10),
     roleId: String(roleId),
     branchId: primaryBranchId,
@@ -8240,6 +9977,24 @@ rolesUsersRouter.put("/users/:id", requireAuth, requirePermission("users", "upda
   if (phone && !isValidEthiopianPhone(phone)) {
     res.status(400).json({ error: "Invalid Ethiopian phone number" });
     return;
+  }
+  if (email !== void 0 && String(email).trim()) {
+    const nextEmailNorm = String(email).trim().toLowerCase();
+    if (db.users.some(
+      (u) => !u.deletedAt && u.id !== user.id && u.email.trim().toLowerCase() === nextEmailNorm
+    )) {
+      res.status(409).json({ error: "Email address already exists. Each user must have a unique email." });
+      return;
+    }
+  }
+  if (phone !== void 0 && String(phone).trim()) {
+    const nextPhoneNorm = normalizeEthiopianPhone(String(phone));
+    if (db.users.some(
+      (u) => !u.deletedAt && u.id !== user.id && normalizeEthiopianPhone(u.phone || "") === nextPhoneNorm
+    )) {
+      res.status(409).json({ error: "Phone number already exists. Each user must have a unique phone number." });
+      return;
+    }
   }
   const changes = [];
   if (fullName && String(fullName).trim() !== user.fullName) {
@@ -8385,6 +10140,8 @@ transactionsRouter.post("/purchases", requireAuth, requirePermission("purchases"
     purchaseDate,
     asDraft,
     grnNumber,
+    purchaseRequestId,
+    purchaseRequestOrderedBy,
     attachmentName,
     attachmentDataUrl
   } = req.body;
@@ -8403,6 +10160,8 @@ transactionsRouter.post("/purchases", requireAuth, requirePermission("purchases"
       notes: String(notes || ""),
       purchaseDate: purchaseDate ? String(purchaseDate) : void 0,
       asDraft: Boolean(asDraft),
+      purchaseRequestId: purchaseRequestId ? String(purchaseRequestId) : void 0,
+      purchaseRequestOrderedBy: purchaseRequestOrderedBy ? String(purchaseRequestOrderedBy) : void 0,
       attachmentName,
       attachmentDataUrl,
       actorId: req.authUser.id,
@@ -8412,7 +10171,7 @@ transactionsRouter.post("/purchases", requireAuth, requirePermission("purchases"
     const matSummary = purchase.items.map((it) => `${it.materialName || it.productId} (${it.quantity} ${it.unit || ""} @ ${it.unitCost} ETB)`).join(", ");
     addAuditLog({
       eventName: purchase.status === "DRAFT" ? "Purchase Saved as Draft" : "Purchase Submitted for Verification",
-      description: `${purchase.status === "DRAFT" ? "Saved draft purchase" : "Submitted purchase"} ${purchase.grnNumber} from "${purchase.supplierName}" (${branchName}, ${purchase.totalAmount.toLocaleString()} ETB): ${matSummary}. Status: ${purchase.status} \u2014 awaiting Inventory verification before stock update.`,
+      description: `${purchase.status === "DRAFT" ? "Saved draft purchase" : "Submitted purchase"} ${purchase.grnNumber} from "${purchase.supplierName}" (${branchName}, ${purchase.totalAmount.toLocaleString()} ETB): ${matSummary}${purchase.purchaseRequestCode ? ` [Ref: ${purchase.purchaseRequestCode}${purchase.purchaseRequestOrderedBy ? ` by ${purchase.purchaseRequestOrderedBy}` : ""}]` : ""}. Status: ${purchase.status} \u2014 awaiting Inventory verification before stock update.`,
       actorId: req.authUser.id,
       actorName: req.authUser.fullName,
       action: purchase.status === "DRAFT" ? "Purchase Drafted" : "Purchase Pending Verification",
@@ -8860,6 +10619,43 @@ transactionsRouter.delete("/sales/:id", requireAuth, requirePermission("sales", 
     res.status(status).json({ error: err.message });
   }
 });
+transactionsRouter.post("/sales/:id/return", requireAuth, (req, res) => {
+  const perms = req.authPermissions;
+  if (!perms.modules.sales?.create && !perms.modules.sales?.update) {
+    res.status(403).json({ error: "Permission denied: sales privilege required to process returns" });
+    return;
+  }
+  const existingSale = getDb().sales.find((s) => s.id === req.params.id && !s.deletedAt);
+  if (!existingSale) {
+    res.status(404).json({ error: "Sale not found" });
+    return;
+  }
+  if (!assertBranchAccess(req, res, existingSale.branchId)) return;
+  const { items, reason } = req.body;
+  try {
+    const { sale, returnRecord } = processSaleReturn({
+      saleId: req.params.id,
+      items: items || [],
+      reason,
+      actorId: req.authUser.id,
+      actorName: req.authUser.fullName
+    });
+    const returnedSummary = returnRecord.items.map((it) => `${it.quantity} \xD7 ${it.productName || it.productId}`).join(", ");
+    addAuditLog({
+      eventName: "Sale Items Returned",
+      description: `Processed Sale Return ${returnRecord.returnCode} for ${sale.invoiceNumber} (${returnedSummary}; Refund: ${returnRecord.refundAmount.toLocaleString()} ETB). Reason: ${returnRecord.reason}`,
+      actorId: req.authUser.id,
+      actorName: req.authUser.fullName,
+      action: "Sale Return Processed",
+      impactedEntity: sale.invoiceNumber,
+      module: "Sales",
+      ...parseClientMeta(req)
+    });
+    res.json({ sale, returnRecord });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
 
 // server/routes/index.ts
 var apiRouter = Router10();
@@ -8874,32 +10670,12 @@ apiRouter.use("/", transactionsRouter);
 apiRouter.use("/", adminRouter);
 
 // server/app.ts
-var initPromise = null;
-function keepAliveUntilDone(task) {
-  const ctx = globalThis[/* @__PURE__ */ Symbol.for("@vercel/request-context")]?.get?.();
-  const safe = task.catch((err) => console.error("[API] background write failed:", err));
-  if (ctx?.waitUntil) ctx.waitUntil(safe);
-}
 function createApiApp() {
   const app = express();
+  app.set("etag", false);
   app.use(express.json({ limit: "4mb" }));
   app.use(express.urlencoded({ extended: true, limit: "4mb" }));
-  app.use(async (_req, res, next) => {
-    try {
-      initPromise ??= initDb();
-      await initPromise;
-      next();
-    } catch (err) {
-      initPromise = null;
-      console.error("[API] initDb failed:", err);
-      res.status(500).json({ error: "Database initialisation failed" });
-    }
-  });
-  app.use((_req, res, next) => {
-    res.on("finish", () => keepAliveUntilDone(flushPostgresWrites()));
-    next();
-  });
-  app.use("/api", apiRouter);
+  app.use("/api", dbContextMiddleware, apiRouter);
   app.use("/api", (_req, res) => res.status(404).json({ error: "Not found" }));
   return app;
 }

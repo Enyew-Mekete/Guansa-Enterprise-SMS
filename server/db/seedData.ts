@@ -1582,7 +1582,7 @@ export function createSeedDatabase(): AppDatabase {
     },
     theme: {
       mode: 'light' as const,
-      primaryColor: '#0787F5',
+      primaryColor: '#2563EB',
       backgroundColor: '',
       textColor: '',
       buttonColor: '',
@@ -1602,11 +1602,34 @@ export function createSeedDatabase(): AppDatabase {
       failedLoginAlerts: true,
       passwordExpiryAlerts: true,
       defaultReorderLevel: 10,
+      highStockExpiryAlerts: true,
+      highStockExpiryThreshold: 100,
+      highStockExpiryIntervalDays: 2,
     },
     backup: {
       autoBackupEnabled: true,
       frequency: 'DAILY' as const,
       lastBackupAt: iso(1),
+    },
+    sales: {
+      defaultVatRate: 15,
+      allowPosDiscount: true,
+      maxDiscountPercent: 50,
+      allowReturns: true,
+      requireReturnReason: true,
+      autoPrintReceipt: false,
+    },
+    purchases: {
+      requireApprovalForGrn: true,
+      defaultLeadTimeDays: 3,
+      autoSyncRecipeCostOnGrn: true,
+      allowPartialPrApproval: true,
+    },
+    recipes: {
+      defaultMarkupPercent: 30,
+      autoSuggestSellingPrice: true,
+      allowManualOverrideAlert: true,
+      defaultYieldUnit: 'Portion',
     },
   };
 
@@ -1625,6 +1648,8 @@ export function createSeedDatabase(): AppDatabase {
     transfers,
     requisitions: [],
     allocations: [],
+    purchaseRequests: [],
+    recipeProductions: [],
     auditLogs,
     alerts,
     config,

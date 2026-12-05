@@ -1,3 +1,4 @@
+import {AsyncLocalStorage} from 'async_hooks';
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
@@ -5,28 +6,77 @@ import {Pool} from 'pg';
 import type {AppDatabase, AuditLog} from '../../src/types/index.ts';
 import {
   getDatabaseUrl,
+  hasValidPostgresConfig,
+  isAutoSeedAllowed,
+  isJsonMigrationAllowed,
   isPlaceholderDatabaseUrl,
+  isProductionEnv,
   sanitizePgTarget,
 } from '../config/env.ts';
 import {runPostgresMigration} from './migrate.ts';
-import {syncDatabaseToPostgres} from './pgSync.ts';
+import {loadDatabaseFromPostgres, syncDatabaseToPostgres} from './pgSync.ts';
 import {createSeedDatabase} from './seedData.ts';
-import {consolidateActiveAllocations} from '../services/requisitionService.ts';
 
-const DATA_DIR = path.resolve(process.cwd(), 'server', 'data');
-const DB_FILE = path.join(DATA_DIR, 'guansa_db.json');
+function getDataDir(): string {
+  return path.dirname(getDbFilePath());
+}
+
+function getDbFilePath(): string {
+  return process.env.LOCAL_DB_FILE
+    ? path.resolve(process.env.LOCAL_DB_FILE)
+    : path.resolve(process.cwd(), 'server', 'data', 'guansa_db.json');
+}
+
+export class DatabaseUnavailableError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'DatabaseUnavailableError';
+  }
+}
+
+export interface DbRequestContext {
+  db: AppDatabase;
+  baseline: AppDatabase;
+  dirty: boolean;
+  fullReplace: boolean;
+  committed: boolean;
+  mode: 'postgres' | 'local-json';
+  auditPruneCutoff?: string;
+  holdsWriteLock: boolean;
+}
+
+const dbContextStorage = new AsyncLocalStorage<DbRequestContext>();
 
 let memoryDb: AppDatabase | null = null;
 let pgPool: Pool | null = null;
-let activeBackend: 'postgres' | 'local-json' = 'local-json';
+let activeBackend: 'postgres' | 'local-json' =
+  isProductionEnv() || hasValidPostgresConfig() ? 'postgres' : 'local-json';
 let postgresTarget: string | null = null;
 let lastPostgresError: string | null = null;
+let initialized = false;
+let initPromise: Promise<{backend: 'postgres' | 'local-json'; error?: string}> | null = null;
 let writeQueue: Promise<void> = Promise.resolve();
+let writeLockChain: Promise<void> = Promise.resolve();
+
+async function acquireWriteLock(): Promise<() => void> {
+  let release!: () => void;
+  const next = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const prev = writeLockChain;
+  writeLockChain = writeLockChain.then(
+    () => next,
+    () => next
+  );
+  await prev;
+  return release;
+}
 
 function loadLocalJson(): AppDatabase | null {
-  if (!fs.existsSync(DB_FILE)) return null;
+  const dbFile = getDbFilePath();
+  if (!fs.existsSync(dbFile)) return null;
   try {
-    const raw = fs.readFileSync(DB_FILE, 'utf-8');
+    const raw = fs.readFileSync(dbFile, 'utf-8');
     return JSON.parse(raw) as AppDatabase;
   } catch (err) {
     console.error('Failed to parse local JSON DB file:', err);
@@ -35,29 +85,43 @@ function loadLocalJson(): AppDatabase | null {
 }
 
 function writeLocalJson(db: AppDatabase): void {
-  // Vercel's filesystem is read-only: skip the local JSON mirror there.
-  // (PostgreSQL is the real store in production.)
-  if (process.env.VERCEL) return;
+  // Never overwrite local JSON when PostgreSQL is active or on Vercel read-only filesystem.
+  if (process.env.VERCEL || activeBackend !== 'local-json') return;
   try {
-    if (!fs.existsSync(DATA_DIR)) {
-      fs.mkdirSync(DATA_DIR, {recursive: true});
+    const dataDir = getDataDir();
+    const dbFile = getDbFilePath();
+    if (!fs.existsSync(dataDir)) {
+      fs.mkdirSync(dataDir, {recursive: true});
     }
-    const tmpFile = `${DB_FILE}.tmp`;
+    const tmpFile = `${dbFile}.tmp`;
     fs.writeFileSync(tmpFile, JSON.stringify(db, null, 2), 'utf-8');
-    fs.renameSync(tmpFile, DB_FILE);
+    fs.renameSync(tmpFile, dbFile);
   } catch (err) {
-    console.warn('[DB] Could not write local JSON mirror:', err instanceof Error ? err.message : err);
+    console.warn('[DB] Could not write local JSON store:', err instanceof Error ? err.message : err);
   }
 }
 
-function enqueuePostgresWrite(snapshot: AppDatabase): void {
+function enqueueOutsideRequestPostgresWrite(
+  snapshot: AppDatabase,
+  options?: {baseline?: AppDatabase; fullReplace?: boolean; auditPruneCutoff?: string}
+): void {
   if (!pgPool || activeBackend !== 'postgres') return;
   const poolRef = pgPool;
-  const cloned = JSON.parse(JSON.stringify(snapshot)) as AppDatabase;
+  const cloned = structuredClone(snapshot);
+  const clonedBaseline = options?.baseline ? structuredClone(options.baseline) : undefined;
   writeQueue = writeQueue
     .then(async () => {
-      await syncDatabaseToPostgres(poolRef, cloned);
-      lastPostgresError = null;
+      const release = await acquireWriteLock();
+      try {
+        await syncDatabaseToPostgres(poolRef, cloned, {
+          baseline: clonedBaseline,
+          fullReplace: options?.fullReplace,
+          auditPruneCutoff: options?.auditPruneCutoff,
+        });
+        lastPostgresError = null;
+      } finally {
+        release();
+      }
     })
     .catch((err: unknown) => {
       const msg = err instanceof Error ? err.message : String(err);
@@ -67,6 +131,10 @@ function enqueuePostgresWrite(snapshot: AppDatabase): void {
 }
 
 export async function flushPostgresWrites(): Promise<void> {
+  const ctx = dbContextStorage.getStore();
+  if (ctx && ctx.dirty && !ctx.committed) {
+    await commitRequestContext(ctx);
+  }
   await writeQueue;
 }
 
@@ -74,18 +142,34 @@ export function getStorageStatus() {
   const dbUrl = getDatabaseUrl();
   return {
     backend: activeBackend,
-    postgresConfigured: Boolean(dbUrl),
-    postgresConnected: activeBackend === 'postgres',
+    postgresConfigured: Boolean(dbUrl) && !isPlaceholderDatabaseUrl(dbUrl),
+    postgresConnected: activeBackend === 'postgres' && Boolean(pgPool),
     postgresTarget,
     postgresError: lastPostgresError,
   };
 }
 
 export function hydrateDatabaseDefaults(db: AppDatabase): AppDatabase {
+  if (!Array.isArray(db.branches)) db.branches = [];
+  if (!Array.isArray(db.roles)) db.roles = [];
+  if (!Array.isArray(db.users)) db.users = [];
+  if (!Array.isArray(db.deviceSessions)) db.deviceSessions = [];
+  if (!Array.isArray(db.categories)) db.categories = [];
+  if (!Array.isArray(db.products)) db.products = [];
+  if (!Array.isArray(db.batches)) db.batches = [];
+  if (!Array.isArray(db.movements)) db.movements = [];
+  if (!Array.isArray(db.recipes)) db.recipes = [];
+  if (!Array.isArray(db.purchases)) db.purchases = [];
+  if (!Array.isArray(db.sales)) db.sales = [];
+  if (!Array.isArray(db.transfers)) db.transfers = [];
   if (!Array.isArray(db.requisitions)) db.requisitions = [];
   if (!Array.isArray(db.allocations)) db.allocations = [];
+  if (!Array.isArray(db.purchaseRequests)) db.purchaseRequests = [];
+  if (!Array.isArray(db.recipeProductions)) db.recipeProductions = [];
+  if (!Array.isArray(db.auditLogs)) db.auditLogs = [];
+  if (!Array.isArray(db.alerts)) db.alerts = [];
 
-  for (const role of db.roles || []) {
+  for (const role of db.roles) {
     if (!role.permissions) continue;
     const mods = role.permissions.modules as Record<string, any>;
     if (!mods.requisitions) {
@@ -128,8 +212,8 @@ export function hydrateDatabaseDefaults(db: AppDatabase): AppDatabase {
     }
   }
 
-  for (const user of db.users || []) {
-    const userRole = (db.roles || []).find((r) => r.id === user.roleId);
+  for (const user of db.users) {
+    const userRole = db.roles.find((r) => r.id === user.roleId);
     const isSuper =
       user.roleId === 'role-super-admin' ||
       (userRole?.name || '').trim().toLowerCase() === 'super admin';
@@ -150,10 +234,45 @@ export function hydrateDatabaseDefaults(db: AppDatabase): AppDatabase {
     if (n.failedLoginAlerts === undefined) n.failedLoginAlerts = true;
     if (n.passwordExpiryAlerts === undefined) n.passwordExpiryAlerts = true;
     if (n.defaultReorderLevel === undefined) n.defaultReorderLevel = 10;
+    if (n.highStockExpiryAlerts === undefined) n.highStockExpiryAlerts = true;
+    if (n.highStockExpiryThreshold === undefined) n.highStockExpiryThreshold = 100;
+    if (n.highStockExpiryIntervalDays === undefined) n.highStockExpiryIntervalDays = 2;
+  }
+
+  if (db.config?.theme && db.config.theme.primaryColor?.toUpperCase() === '#0787F5') {
+    db.config.theme.primaryColor = '#2563EB';
+  }
+  if (db.config) {
+    if (!db.config.sales) {
+      db.config.sales = {
+        defaultVatRate: 15,
+        allowPosDiscount: true,
+        maxDiscountPercent: 50,
+        allowReturns: true,
+        requireReturnReason: true,
+        autoPrintReceipt: false,
+      };
+    }
+    if (!db.config.purchases) {
+      db.config.purchases = {
+        requireApprovalForGrn: true,
+        defaultLeadTimeDays: 3,
+        autoSyncRecipeCostOnGrn: true,
+        allowPartialPrApproval: true,
+      };
+    }
+    if (!db.config.recipes) {
+      db.config.recipes = {
+        defaultMarkupPercent: 30,
+        autoSuggestSellingPrice: true,
+        allowManualOverrideAlert: true,
+        defaultYieldUnit: 'Portion',
+      };
+    }
   }
 
   const rawCatIds = new Set(['cat-raw', 'cat-vegetables', 'cat-meat', 'cat-dry-sweeteners']);
-  for (const cat of db.categories || []) {
+  for (const cat of db.categories) {
     if (!cat.categoryType) {
       const isRaw =
         rawCatIds.has(cat.id) ||
@@ -161,74 +280,24 @@ export function hydrateDatabaseDefaults(db: AppDatabase): AppDatabase {
       cat.categoryType = isRaw ? 'RAW_MATERIAL' : 'PRODUCT';
     }
   }
-  const defaultProductCategories = [
-    {
-      id: 'cat-food',
-      name: 'Food',
-      description: 'Prepared meals, dishes, platters, and culinary menu items.',
-      parentId: null,
-    },
-    {
-      id: 'cat-soft-drink',
-      name: 'Soft Drink',
-      description: 'Carbonated sodas, tonic waters, and bottled soft drinks.',
-      parentId: 'cat-beverages',
-    },
-    {
-      id: 'cat-cold-drink',
-      name: 'Cold Drink',
-      description: 'Iced coffees, smoothies, cold infusions, and chilled drinks.',
-      parentId: 'cat-beverages',
-    },
-    {
-      id: 'cat-pizza',
-      name: 'Pizza',
-      description: 'Artisanal baked pizzas and flatbread specialties.',
-      parentId: 'cat-food',
-    },
-    {
-      id: 'cat-burger',
-      name: 'Burger',
-      description: 'Grilled burgers, sandwiches, and combos.',
-      parentId: 'cat-food',
-    },
-  ];
-  for (const defCat of defaultProductCategories) {
-    const exists = (db.categories || []).some(
-      (c) =>
-        !c.deletedAt &&
-        (c.id === defCat.id || c.name.trim().toLowerCase() === defCat.name.toLowerCase())
-    );
-    if (!exists) {
-      db.categories.push({
-        id: defCat.id,
-        name: defCat.name,
-        description: defCat.description,
-        categoryType: 'PRODUCT',
-        parentId:
-          defCat.parentId && db.categories.some((c) => c.id === defCat.parentId && !c.deletedAt)
-            ? defCat.parentId
-            : null,
-        status: 'ACTIVE',
-        createdAt: new Date().toISOString(),
-        deletedAt: null,
-      });
-    }
-  }
 
   const recipeFinishedProductIds = new Set(
-    (db.recipes || []).filter((r) => !r.deletedAt).map((r) => r.finishedProductId)
+    db.recipes.filter((r) => !r.deletedAt).map((r) => r.finishedProductId)
   );
-  for (const prod of db.products || []) {
+  for (const prod of db.products) {
     if (prod.allowDirectSale === undefined) {
       prod.allowDirectSale = Boolean(prod.isFinishedGood && !recipeFinishedProductIds.has(prod.id));
     }
   }
 
-  for (const pur of db.purchases || []) {
+  for (const pur of db.purchases) {
+    if (pur.purchaseRequestId && !pur.purchaseRequestOrderedBy) {
+      const pr = db.purchaseRequests.find((r) => r.id === pur.purchaseRequestId);
+      if (pr) pur.purchaseRequestOrderedBy = pr.requestedByName;
+    }
     for (const item of pur.items || []) {
       if (item.productId) {
-        const linked = (db.products || []).find((p) => p.id === item.productId);
+        const linked = db.products.find((p) => p.id === item.productId);
         if (linked) {
           if (!item.materialName) item.materialName = linked.name;
           if (!item.categoryId) item.categoryId = linked.categoryId;
@@ -241,15 +310,54 @@ export function hydrateDatabaseDefaults(db: AppDatabase): AppDatabase {
         }
       }
       if (item.categoryId && !item.categoryName) {
-        const cat = (db.categories || []).find((c) => c.id === item.categoryId);
+        const cat = db.categories.find((c) => c.id === item.categoryId);
         if (cat) item.categoryName = cat.name;
       }
     }
   }
 
-  for (const rec of db.recipes || []) {
+  for (const pr of db.purchaseRequests) {
+    if (!Array.isArray(pr.items) || pr.items.length === 0) {
+      const cat = db.categories.find((c) => c.id === pr.categoryId);
+      pr.items = [
+        {
+          id: `${pr.id}-item-0`,
+          isNewMaterial: !pr.productId,
+          productId: pr.productId || undefined,
+          materialName: pr.materialName,
+          sku: pr.sku || undefined,
+          categoryId: pr.categoryId || '',
+          categoryName: cat?.name,
+          unit: pr.unit || 'kg',
+          requestedQty: Number(pr.requestedQty ?? 0),
+          accepted: pr.status === 'ACCEPTED' || pr.status === 'PURCHASED' ? true : undefined,
+          acceptedQty:
+            pr.status === 'ACCEPTED' || pr.status === 'PURCHASED'
+              ? Number(pr.requestedQty ?? 0)
+              : undefined,
+          estimatedUnitPrice: pr.estimatedUnitPrice,
+        },
+      ];
+    } else {
+      pr.items = pr.items.map((it, idx) => {
+        const cat = db.categories.find((c) => c.id === it.categoryId);
+        return {
+          ...it,
+          id: it.id || `${pr.id}-item-${idx}`,
+          categoryName: it.categoryName || cat?.name,
+        };
+      });
+    }
+    if (pr.acceptedTotalQty === undefined && (pr.status === 'ACCEPTED' || pr.status === 'PURCHASED')) {
+      pr.acceptedTotalQty = pr.items
+        .filter((it) => it.accepted !== false)
+        .reduce((sum, it) => sum + Number(it.acceptedQty ?? it.requestedQty ?? 0), 0);
+    }
+  }
+
+  for (const rec of db.recipes) {
     const batchCost = (rec.ingredients || []).reduce((sum, ing) => {
-      const ingProd = (db.products || []).find((p) => p.id === ing.ingredientId);
+      const ingProd = db.products.find((p) => p.id === ing.ingredientId);
       return sum + (Number(ing.quantity) || 0) * (Number(ingProd?.costPrice) || 0);
     }, 0);
     const unitCost = rec.outputYieldQty > 0 ? batchCost / rec.outputYieldQty : 0;
@@ -260,12 +368,11 @@ export function hydrateDatabaseDefaults(db: AppDatabase): AppDatabase {
       rec.calculatedUnitCost = Number(unitCost.toFixed(2));
     }
     if (rec.sellingPrice === undefined) {
-      const finished = (db.products || []).find((p) => p.id === rec.finishedProductId);
+      const finished = db.products.find((p) => p.id === rec.finishedProductId);
       rec.sellingPrice = finished ? Number(finished.sellingPrice) : Number(unitCost.toFixed(2));
     }
   }
 
-  consolidateActiveAllocations(db);
   return db;
 }
 
@@ -274,12 +381,24 @@ export async function initDb(): Promise<{
   error?: string;
 }> {
   const dbUrl = getDatabaseUrl();
+  const requirePostgres =
+    isProductionEnv() ||
+    process.env.REQUIRE_POSTGRES === 'true' ||
+    (hasValidPostgresConfig() && process.env.FALLBACK_LOCAL_JSON !== 'true');
+
   if (dbUrl) {
     postgresTarget = sanitizePgTarget(dbUrl);
     if (isPlaceholderDatabaseUrl(dbUrl)) {
       lastPostgresError =
         'DATABASE_URL in .env still uses a placeholder password. Replace it with your actual Neon PostgreSQL password.';
       console.warn(`[DB] ${lastPostgresError}`);
+      if (isProductionEnv() || process.env.REQUIRE_POSTGRES === 'true') {
+        pgPool = null;
+        activeBackend = 'postgres';
+        memoryDb = null;
+        initialized = true;
+        return {backend: 'postgres', error: lastPostgresError};
+      }
     } else {
       try {
         const useSsl =
@@ -296,7 +415,12 @@ export async function initDb(): Promise<{
         });
 
         await pool.query('SELECT 1');
-        const migrationResult = await runPostgresMigration(pool, hydrateDatabaseDefaults);
+        const migrationResult = await runPostgresMigration(pool, {
+          hydrateFn: hydrateDatabaseDefaults,
+          allowLegacyJsonbMigration: true,
+          allowLocalJsonMigration: isJsonMigrationAllowed(),
+          allowAutoSeed: isAutoSeedAllowed(),
+        });
 
         if (pgPool && pgPool !== pool) {
           await pgPool.end().catch(() => undefined);
@@ -305,7 +429,7 @@ export async function initDb(): Promise<{
         activeBackend = 'postgres';
         lastPostgresError = null;
         memoryDb = migrationResult.db;
-        writeLocalJson(memoryDb);
+        initialized = true;
 
         console.log(
           `[DB] Connected to PostgreSQL (${postgresTarget}) using normalized gm_* tables (source: ${migrationResult.source}, migrated: ${migrationResult.migrated}).`
@@ -314,42 +438,216 @@ export async function initDb(): Promise<{
       } catch (err: unknown) {
         const msg = err instanceof Error ? err.message : String(err);
         lastPostgresError = msg;
-        console.error(
-          `[DB] Failed to connect to PostgreSQL (${postgresTarget}): ${msg}. Falling back to local JSON store.`
-        );
+        console.error(`[DB] Failed to connect to PostgreSQL (${postgresTarget}): ${msg}`);
+        if (requirePostgres) {
+          pgPool = null;
+          activeBackend = 'postgres';
+          memoryDb = null;
+          initialized = true;
+          return {backend: 'postgres', error: msg};
+        }
       }
     }
+  } else if (isProductionEnv() || process.env.REQUIRE_POSTGRES === 'true') {
+    lastPostgresError = 'DATABASE_URL is not configured in production environment.';
+    pgPool = null;
+    activeBackend = 'postgres';
+    memoryDb = null;
+    initialized = true;
+    return {backend: 'postgres', error: lastPostgresError};
   }
 
   activeBackend = 'local-json';
-  memoryDb = hydrateDatabaseDefaults(loadLocalJson() || createSeedDatabase());
-  writeLocalJson(memoryDb);
+  const existingLocal = loadLocalJson();
+  if (existingLocal) {
+    memoryDb = hydrateDatabaseDefaults(existingLocal);
+  } else {
+    memoryDb = hydrateDatabaseDefaults(createSeedDatabase());
+    writeLocalJson(memoryDb);
+  }
+  initialized = true;
   return {
     backend: 'local-json',
     error: lastPostgresError || undefined,
   };
 }
 
-function ensureLoaded(): AppDatabase {
+export async function ensureDbInitialized(): Promise<{
+  backend: 'postgres' | 'local-json';
+  error?: string;
+}> {
+  if (initialized && (activeBackend === 'local-json' || pgPool !== null)) {
+    return {backend: activeBackend, error: lastPostgresError || undefined};
+  }
+  if (!initPromise) {
+    initPromise = initDb().finally(() => {
+      initPromise = null;
+    });
+  }
+  return initPromise;
+}
+
+export async function commitRequestContext(ctx: DbRequestContext): Promise<void> {
+  if (!ctx.dirty || ctx.committed) return;
+
+  const doCommit = async () => {
+    if (ctx.mode === 'postgres' || (activeBackend === 'postgres' && pgPool)) {
+      if (!pgPool) {
+        throw new DatabaseUnavailableError(
+          lastPostgresError || 'PostgreSQL connection is not available'
+        );
+      }
+      await syncDatabaseToPostgres(pgPool, ctx.db, {
+        baseline: ctx.baseline,
+        fullReplace: ctx.fullReplace,
+        auditPruneCutoff: ctx.auditPruneCutoff,
+      });
+      memoryDb = ctx.db;
+      lastPostgresError = null;
+    } else {
+      memoryDb = ctx.db;
+      writeLocalJson(ctx.db);
+    }
+
+    ctx.committed = true;
+    ctx.dirty = false;
+    ctx.fullReplace = false;
+    ctx.auditPruneCutoff = undefined;
+    ctx.baseline = structuredClone(ctx.db);
+  };
+
+  if (ctx.holdsWriteLock) {
+    await doCommit();
+  } else {
+    const release = await acquireWriteLock();
+    try {
+      await doCommit();
+    } finally {
+      release();
+    }
+  }
+}
+
+export async function runWithDbRequest<T>(
+  options: {writable: boolean},
+  fn: (ctx: DbRequestContext) => Promise<T> | T
+): Promise<T> {
+  await ensureDbInitialized();
+
+  let releaseLock: (() => void) | null = null;
+  if (options.writable) {
+    releaseLock = await acquireWriteLock();
+  }
+
+  try {
+    let db: AppDatabase;
+    let mode: 'postgres' | 'local-json';
+
+    if (activeBackend === 'postgres') {
+      if (!pgPool) {
+        throw new DatabaseUnavailableError(
+          lastPostgresError || 'PostgreSQL connection is not available'
+        );
+      }
+      const loaded = await loadDatabaseFromPostgres(pgPool);
+      db = hydrateDatabaseDefaults(loaded);
+      memoryDb = db;
+      mode = 'postgres';
+    } else {
+      db = ensureLocalLoaded();
+      mode = 'local-json';
+    }
+
+    const ctx: DbRequestContext = {
+      db,
+      baseline: structuredClone(db),
+      dirty: false,
+      fullReplace: false,
+      committed: false,
+      mode,
+      holdsWriteLock: Boolean(releaseLock),
+    };
+
+    return await dbContextStorage.run(ctx, () => fn(ctx));
+  } finally {
+    releaseLock?.();
+  }
+}
+
+export async function syncRequestContextAfterReconnect(): Promise<void> {
+  const ctx = dbContextStorage.getStore();
+  if (!ctx) return;
+  if (activeBackend === 'postgres' && pgPool) {
+    const loaded = await loadDatabaseFromPostgres(pgPool);
+    const hydrated = hydrateDatabaseDefaults(loaded);
+    ctx.db = hydrated;
+    ctx.baseline = structuredClone(hydrated);
+    ctx.mode = 'postgres';
+    ctx.dirty = false;
+    ctx.committed = false;
+    ctx.fullReplace = false;
+    memoryDb = hydrated;
+  }
+}
+
+export function setAuditPruneCutoff(cutoffIso: string): void {
+  const ctx = dbContextStorage.getStore();
+  if (ctx) {
+    ctx.auditPruneCutoff = cutoffIso;
+  }
+}
+
+function ensureLocalLoaded(): AppDatabase {
   if (memoryDb) return hydrateDatabaseDefaults(memoryDb);
-  memoryDb = hydrateDatabaseDefaults(loadLocalJson() || createSeedDatabase());
+  const existing = loadLocalJson();
+  if (existing) {
+    memoryDb = hydrateDatabaseDefaults(existing);
+    return memoryDb;
+  }
+  memoryDb = hydrateDatabaseDefaults(createSeedDatabase());
   writeLocalJson(memoryDb);
   return memoryDb;
 }
 
 export function getDb(): AppDatabase {
-  return ensureLoaded();
+  const ctx = dbContextStorage.getStore();
+  if (ctx) return ctx.db;
+  if (activeBackend === 'postgres') {
+    if (!memoryDb) {
+      throw new DatabaseUnavailableError(
+        lastPostgresError || 'PostgreSQL snapshot is unavailable outside request context'
+      );
+    }
+    return memoryDb;
+  }
+  return ensureLocalLoaded();
 }
 
 export function replaceDb(next: AppDatabase): void {
-  memoryDb = hydrateDatabaseDefaults(next);
-  persist();
+  const hydrated = hydrateDatabaseDefaults(next);
+  const ctx = dbContextStorage.getStore();
+  if (ctx) {
+    ctx.db = hydrated;
+    ctx.dirty = true;
+    ctx.committed = false;
+    ctx.fullReplace = true;
+    return;
+  }
+  memoryDb = hydrated;
+  writeLocalJson(memoryDb);
+  enqueueOutsideRequestPostgresWrite(memoryDb, {fullReplace: true});
 }
 
 export function persist(): void {
+  const ctx = dbContextStorage.getStore();
+  if (ctx) {
+    ctx.dirty = true;
+    ctx.committed = false;
+    return;
+  }
   if (!memoryDb) return;
   writeLocalJson(memoryDb);
-  enqueuePostgresWrite(memoryDb);
+  enqueueOutsideRequestPostgresWrite(memoryDb);
 }
 
 export function uid(prefix: string): string {
@@ -391,3 +689,4 @@ export function addAuditLog(params: {
   persist();
   return log;
 }
+

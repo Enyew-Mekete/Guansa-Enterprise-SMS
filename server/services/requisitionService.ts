@@ -1,4 +1,9 @@
-import type {SalesAllocation, StockRequisition} from '../../src/types/index.ts';
+import type {
+  RecipeProductionEmptyMaterial,
+  RecipeProductionRecord,
+  SalesAllocation,
+  StockRequisition,
+} from '../../src/types/index.ts';
 import {getDb, persist, uid} from '../db/store.ts';
 import {adjustProductStock} from './inventoryService.ts';
 
@@ -135,9 +140,18 @@ export function createStockRequisition(params: {
     throw new Error('Requested quantity must be a positive number');
   }
 
+  const year = new Date().getFullYear();
+  const existingCodes = new Set((db.requisitions || []).map((r) => r.requestCode));
+  let seqNum = Number(Date.now().toString().slice(-4));
+  let candidateCode = `REQ-${year}-${String(seqNum).padStart(4, '0')}`;
+  while (existingCodes.has(candidateCode)) {
+    seqNum += 1;
+    candidateCode = `REQ-${year}-${String(seqNum).padStart(4, '0')}`;
+  }
+
   const reqRecord: StockRequisition = {
     id: uid('req'),
-    requestCode: `REQ-${new Date().getFullYear()}-${Date.now().toString().slice(-4)}`,
+    requestCode: candidateCode,
     productId: product.id,
     branchId: branch.id,
     requestedById: params.actorId,
@@ -646,6 +660,8 @@ export function produceRecipeBatch(params: {
 }): {
   reference: string;
   producedUnits: number;
+  overrideWarning?: string;
+  productionRecord: RecipeProductionRecord;
   finishedProduct: {
     id: string;
     name: string;
@@ -719,7 +735,7 @@ export function produceRecipeBatch(params: {
     return [...actorOwn, ...branchOthers];
   };
 
-  // Pre-validate every ingredient before mutating allocations or branch stock
+  // Pre-validate against Available Raw Material (never deduct directly from main Store)
   for (const ing of recipe.ingredients) {
     const ingProd = db.products.find((p) => p.id === ing.ingredientId && !p.deletedAt);
     if (!ingProd) continue;
@@ -728,12 +744,9 @@ export function produceRecipeBatch(params: {
     const allocAvail = Number(
       allocPool.reduce((s, a) => s + a.remainingQty, 0).toFixed(4)
     );
-    const branchAvail = Number((ingProd.branchStocks?.[targetBranch] ?? 0).toFixed(4));
-    if (!params.manualOverride && allocAvail + branchAvail + 0.0001 < needed) {
+    if (!params.manualOverride && allocAvail + 0.0001 < needed) {
       throw new Error(
-        `Insufficient Available Raw Material & Branch Stock for ${ingProd.name}: needs ${needed} ${ingProd.unit}, Available Raw Material ${allocAvail} ${ingProd.unit} + Branch Stock ${branchAvail} ${ingProd.unit} = ${Number(
-          (allocAvail + branchAvail).toFixed(4)
-        )} ${ingProd.unit}`
+        `Insufficient Available Raw Material for ${ingProd.name}: needs ${needed} ${ingProd.unit}, Available Raw Material ${allocAvail} ${ingProd.unit}. Request stock via Raw Materials or enable Manual Override.`
       );
     }
   }
@@ -742,6 +755,7 @@ export function produceRecipeBatch(params: {
   const nowIso = new Date().toISOString();
   const producedUnits = Number((recipe.outputYieldQty * count).toFixed(3));
   const deductions: ReturnType<typeof produceRecipeBatch>['deductions'] = [];
+  const emptyRawMaterials: RecipeProductionEmptyMaterial[] = [];
 
   for (const ing of recipe.ingredients) {
     const ingProd = db.products.find((p) => p.id === ing.ingredientId && !p.deletedAt);
@@ -766,7 +780,7 @@ export function produceRecipeBatch(params: {
         saleId: ref,
         invoiceNumber: ref,
         finishedProductId: finished.id,
-        finishedProductName: `${finished.name} (Prepared)`,
+        finishedProductName: `${finished.name} (Prepared${params.manualOverride ? ' · Manual Override' : ''})`,
         finishedQty: producedUnits,
         ingredientUsedQty: Number(take.toFixed(4)),
         createdAt: nowIso,
@@ -777,22 +791,16 @@ export function produceRecipeBatch(params: {
       remainingToCharge = Number((remainingToCharge - take).toFixed(4));
     }
 
-    let deductedFromBranch = 0;
-    if (remainingToCharge > 0) {
-      adjustProductStock({
-        product: ingProd,
-        branchId: targetBranch,
-        delta: -remainingToCharge,
-        type: 'RECIPE_CONSUMPTION',
-        reason:
-          deductedFromAlloc > 0
-            ? `Recipe preparation overflow beyond available raw material: ${recipe.name} (${producedUnits} ${recipe.outputUnit})`
-            : `Recipe preparation run: ${recipe.name} (${producedUnits} ${recipe.outputUnit})`,
-        reference: ref,
-        actorId: params.actorId,
-        actorName: params.actorName,
+    // Track empty/insufficient Available Raw Material; NEVER reduce from main branch store stock
+    if (remainingToCharge > 0.0001) {
+      emptyRawMaterials.push({
+        ingredientId: ingProd.id,
+        ingredientName: ingProd.name,
+        neededQty: needed,
+        availableQty: deductedFromAlloc,
+        shortageQty: remainingToCharge,
+        unit: ingProd.unit,
       });
-      deductedFromBranch = remainingToCharge;
     }
 
     const totalApproved = Number(
@@ -817,7 +825,7 @@ export function produceRecipeBatch(params: {
       usedQty: totalUsed,
       remainingQty: totalRemaining,
       deductedFromAlloc,
-      deductedFromBranch,
+      deductedFromBranch: 0,
       unit: ingProd.unit,
     });
   }
@@ -827,17 +835,72 @@ export function produceRecipeBatch(params: {
     branchId: targetBranch,
     delta: producedUnits,
     type: 'PRODUCTION_IN',
-    reason: `Prepared ${producedUnits} ${recipe.outputUnit} from recipe ${recipe.name}`,
+    reason: params.manualOverride
+      ? `Prepared ${producedUnits} ${recipe.outputUnit} from recipe ${recipe.name} (Manual Override)`
+      : `Prepared ${producedUnits} ${recipe.outputUnit} from recipe ${recipe.name}`,
     reference: ref,
     actorId: params.actorId,
     actorName: params.actorName,
   });
+
+  const emptyIngredientNames = emptyRawMaterials.map((e) => e.ingredientName);
+  const emptyListText = emptyIngredientNames.join(', ');
+  const overrideWarning = params.manualOverride
+    ? emptyListText
+      ? `You prepared/produced ${finished.name} with empty Raw Material(s): ${emptyListText}`
+      : `You prepared/produced ${finished.name} using Manual Override from empty Raw Materials`
+    : undefined;
+
+  const productionRecord: RecipeProductionRecord = {
+    id: uid('prd'),
+    productionCode: ref,
+    recipeId: recipe.id,
+    recipeName: recipe.name,
+    finishedProductId: finished.id,
+    finishedProductName: finished.name,
+    branchId: targetBranch,
+    batchesProduced: Number(count.toFixed(4)),
+    unitsProduced: producedUnits,
+    outputUnit: recipe.outputUnit,
+    manualOverride: Boolean(params.manualOverride),
+    emptyRawMaterials,
+    warningMessage: overrideWarning,
+    actorId: params.actorId,
+    actorName: params.actorName,
+    createdAt: nowIso,
+  };
+  if (!Array.isArray(db.recipeProductions)) db.recipeProductions = [];
+  db.recipeProductions.unshift(productionRecord);
+
+  if (params.manualOverride && db.config?.notifications?.dashboardAlerts !== false) {
+    const branchName =
+      db.branches.find((b) => b.id === targetBranch && !b.deletedAt)?.name || targetBranch;
+    const emptyDetailList =
+      emptyRawMaterials.length > 0
+        ? ` (${emptyRawMaterials
+            .map((e) => `${e.ingredientName}: avail ${e.availableQty}/${e.neededQty} ${e.unit}`)
+            .join(', ')})`
+        : '';
+    db.alerts.unshift({
+      id: uid('alt'),
+      type: 'MANUAL_OVERRIDE_PRODUCTION',
+      severity: 'WARNING',
+      title: `Manual Override Production: ${finished.name}${emptyListText ? ` (${emptyListText})` : ''}`,
+      message: `You prepared/produced ${producedUnits} ${recipe.outputUnit} of ${finished.name} at ${branchName} (${ref}) using empty/short raw material(s): ${emptyListText || 'Available Raw Material'}${emptyDetailList}. Main store stock was NOT deducted.`,
+      productId: finished.id,
+      branchId: targetBranch,
+      isRead: false,
+      createdAt: nowIso,
+    });
+  }
 
   persist();
 
   return {
     reference: ref,
     producedUnits,
+    overrideWarning,
+    productionRecord,
     finishedProduct: {
       id: finished.id,
       name: finished.name,

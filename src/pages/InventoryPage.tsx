@@ -1,24 +1,52 @@
 import React, {useCallback, useEffect, useMemo, useState} from 'react';
-import {useSearchParams} from 'react-router-dom';
+import {createPortal, flushSync} from 'react-dom';
+import {useNavigate, useSearchParams} from 'react-router-dom';
 import {
+  AlertTriangle,
+  ArrowDownToLine,
   ArrowLeftRight,
+  ArrowUpFromLine,
+  BarChart3,
   Boxes,
+  CalendarX2,
   CheckCircle2,
   ClipboardCheck,
+  ClipboardPlus,
   Clock,
+  Download,
   Eye,
+  FileText,
   History,
   Layers,
   PackageCheck,
+  Paperclip,
+  Plus,
+  Printer,
   Search,
   ShieldAlert,
   ShieldCheck,
+  ShoppingCart,
+  Trash2,
+  Wallet,
+  X,
   XCircle,
 } from 'lucide-react';
 import {useAuth} from '../context/AuthContext.tsx';
 import {useToast} from '../context/ToastContext.tsx';
 import {api, getErrorMessage} from '../lib/api.ts';
-import type {Purchase, PurchaseStatus} from '../types/index.ts';
+import type {
+  Purchase,
+  PurchaseRequest,
+  PurchaseRequestItem,
+  PurchaseRequestStatus,
+  PurchaseStatus,
+} from '../types/index.ts';
+import {
+  AttachmentViewerModal,
+  downloadAttachment,
+  isValidAttachmentFile,
+  normalizeAttachmentDataUrl,
+} from '../components/ui/AttachmentViewerModal.tsx';
 import {
   BranchFilterSelect,
   hasProductInBranch,
@@ -30,17 +58,82 @@ import {
   TablePaginationBar,
   useTablePagination,
 } from '../components/ui/TablePagination.tsx';
+import {
+  ErpEmptyState,
+  ErpKpiCard,
+  ErpPageHeader,
+  ErpStatusBadge,
+  SortableTh,
+  useSortableData,
+} from '../components/ui/ErpPrimitives.tsx';
+import {InventoryAnalyticsSection} from '../components/inventory/InventoryAnalyticsSection.tsx';
 
 type InventoryTab =
   | 'current'
+  | 'purchaseRequests'
   | 'receiveQueue'
-  | 'batches'
-  | 'movements'
   | 'transfers'
+  | 'movements'
+  | 'batches'
+  | 'analytics'
   | 'health';
 
 type HealthSubTab = 'low' | 'dead' | 'fast' | 'slow' | 'expired';
 type QueueStatusFilter = 'QUEUE' | 'ALL' | PurchaseStatus;
+
+type PrDraftLine = {
+  mode: 'EXISTING' | 'NEW';
+  productId: string;
+  materialName: string;
+  categoryId: string;
+  unit: string;
+  sku: string;
+  requestedQty: string;
+  estimatedUnitPrice: string;
+};
+
+type PrReviewItemChoice = {
+  id: string;
+  materialName: string;
+  unit: string;
+  isNewMaterial?: boolean;
+  requestedQty: number;
+  accepted: boolean;
+  acceptedQty: string;
+  estimatedUnitPrice?: number;
+};
+
+const PR_UNIT_OPTIONS = [
+  'KG',
+  'Gram',
+  'Liter',
+  'ML',
+  'Cup',
+  'Piece',
+  'Bottle',
+  'Box',
+  'Pack',
+  'Crate',
+];
+
+const PR_STATUS_META: Record<PurchaseRequestStatus, {label: string; cls: string}> = {
+  PENDING: {
+    label: 'Pending Review',
+    cls: 'border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-200',
+  },
+  ACCEPTED: {
+    label: 'Accepted (Ready to Purchase)',
+    cls: 'border-[#2563EB] bg-blue-50 text-[#2563EB] dark:bg-blue-950/50 dark:text-blue-300',
+  },
+  PURCHASED: {
+    label: 'Purchased (GRN Recorded)',
+    cls: 'border-emerald-300 bg-emerald-50 text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-200',
+  },
+  REJECTED: {
+    label: 'Rejected',
+    cls: 'border-red-300 bg-red-50 text-red-900 dark:border-red-800 dark:bg-red-950/50 dark:text-red-200',
+  },
+};
 
 const QUEUE_STATUS_META: Record<PurchaseStatus, {label: string; cls: string}> = {
   DRAFT: {
@@ -53,7 +146,7 @@ const QUEUE_STATUS_META: Record<PurchaseStatus, {label: string; cls: string}> = 
   },
   VERIFIED: {
     label: 'Verified (Ready)',
-    cls: 'border-[#0787F5] bg-[#0787F5]/10 text-[#0787F5] dark:bg-[#0787F5]/20 dark:text-sky-300',
+    cls: 'border-[#2563EB] bg-blue-50 text-[#2563EB] dark:bg-blue-950/50 dark:text-blue-300',
   },
   RECEIVED: {
     label: 'Received (In Stock)',
@@ -77,12 +170,14 @@ export const InventoryPage: React.FC = () => {
     queueOfflineAction,
   } = useAuth();
   const {toast, confirm} = useToast();
+  const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const {branchFilter, setBranchFilter, effectiveAllowedBranchIds} = useBranchFilter();
 
   const [tab, setTab] = useState<InventoryTab>('current');
   const [healthTab, setHealthTab] = useState<HealthSubTab>('low');
   const [queueFilter, setQueueFilter] = useState<QueueStatusFilter>('QUEUE');
+  const [prStatusFilter, setPrStatusFilter] = useState<'ALL' | PurchaseRequestStatus>('ALL');
   const [search, setSearch] = useState('');
 
   // Stock Receive / Out / Transfer Modals
@@ -91,10 +186,30 @@ export const InventoryPage: React.FC = () => {
   const [transferOpen, setTransferOpen] = useState(false);
   const [saving, setSaving] = useState(false);
 
-  // Stock Receive Queue Modals
+  // Stock Receive Queue & Attachment Viewer Modals
   const [inspectingPurchase, setInspectingPurchase] = useState<Purchase | null>(null);
   const [rejectingPurchase, setRejectingPurchase] = useState<Purchase | null>(null);
   const [rejectionReason, setRejectionReason] = useState('');
+  const [viewingAttachment, setViewingAttachment] = useState<{
+    name: string;
+    dataUrl?: string;
+  } | null>(null);
+
+  // Purchase Request Modals
+  const [prModalOpen, setPrModalOpen] = useState(false);
+  const [prBranchId, setPrBranchId] = useState('');
+  const [prItems, setPrItems] = useState<PrDraftLine[]>([]);
+  const [prDeliveryEndDate, setPrDeliveryEndDate] = useState('');
+  const [prNotes, setPrNotes] = useState('');
+  const [prAttachmentName, setPrAttachmentName] = useState('');
+  const [prAttachmentDataUrl, setPrAttachmentDataUrl] = useState('');
+  const [viewingPr, setViewingPr] = useState<PurchaseRequest | null>(null);
+  const [printingPr, setPrintingPr] = useState<PurchaseRequest | null>(null);
+  const [reviewingPr, setReviewingPr] = useState<PurchaseRequest | null>(null);
+  const [reviewDecision, setReviewDecision] = useState<'ACCEPTED' | 'REJECTED'>('ACCEPTED');
+  const [acceptedDeliveryDate, setAcceptedDeliveryDate] = useState('');
+  const [reviewNotes, setReviewNotes] = useState('');
+  const [reviewItemChoices, setReviewItemChoices] = useState<PrReviewItemChoice[]>([]);
 
   // Form states
   const [productId, setProductId] = useState('');
@@ -117,8 +232,15 @@ export const InventoryPage: React.FC = () => {
   const movements = data?.movements || [];
   const transfers = data?.transfers || [];
   const purchases = data?.purchases || [];
-  const currency = data?.config?.company?.currency || 'ETB';
+  const purchaseRequests = data?.purchaseRequests || [];
+  const company = data?.config?.company;
+  const currency = company?.currency || 'ETB';
   const nearExpiryDays = data?.config?.notifications?.nearExpiryDays || 14;
+
+  const rawMaterialCategories = useMemo(() => {
+    const rawCats = categories.filter((c) => !c.deletedAt && c.categoryType === 'RAW_MATERIAL');
+    return rawCats.length > 0 ? rawCats : categories.filter((c) => !c.deletedAt);
+  }, [categories]);
 
   const getCategoryName = useCallback(
     (categoryId?: string) =>
@@ -191,10 +313,142 @@ export const InventoryPage: React.FC = () => {
     setTransferOpen(true);
   }, [rawMaterials, defaultBranchId, allBranches, allowedBranches]);
 
+  const buildBlankPrLine = useCallback(
+    (
+      resolvedBranch: string,
+      preferredProd?: (typeof products)[number],
+      forceMode?: 'EXISTING' | 'NEW'
+    ): PrDraftLine => {
+      const defaultCatId = rawMaterialCategories[0]?.id || 'cat-raw';
+      const chosenProd = preferredProd || rawMaterials[0];
+      const useExisting =
+        forceMode === 'NEW' ? false : forceMode === 'EXISTING' ? Boolean(chosenProd) : Boolean(chosenProd);
+      if (useExisting && chosenProd) {
+        const currentInBranch = chosenProd.branchStocks?.[resolvedBranch] ?? 0;
+        const suggested = Math.max(
+          10,
+          Math.ceil((chosenProd.reorderLevel || 10) * 2 - currentInBranch)
+        );
+        return {
+          mode: 'EXISTING',
+          productId: chosenProd.id,
+          materialName: chosenProd.name,
+          categoryId: chosenProd.categoryId,
+          unit: chosenProd.unit || 'KG',
+          sku: chosenProd.sku || '',
+          requestedQty: String(suggested),
+          estimatedUnitPrice: '',
+        };
+      }
+      return {
+        mode: 'NEW',
+        productId: '',
+        materialName: '',
+        categoryId: defaultCatId,
+        unit: 'KG',
+        sku: '',
+        requestedQty: '10',
+        estimatedUnitPrice: '',
+      };
+    },
+    [rawMaterials, rawMaterialCategories]
+  );
+
+  const openCreatePurchaseRequest = useCallback(
+    (targetProdId?: string, targetBranchId?: string) => {
+      const resolvedBranch =
+        (targetBranchId && allowedBranches.some((b) => b.id === targetBranchId)
+          ? targetBranchId
+          : '') || defaultBranchId;
+      const resolvedProd =
+        rawMaterials.find((p) => p.id === targetProdId) ||
+        products.find((p) => p.id === targetProdId && !p.deletedAt) ||
+        rawMaterials[0];
+      setPrBranchId(resolvedBranch);
+      setPrItems([buildBlankPrLine(resolvedBranch, resolvedProd)]);
+      setPrDeliveryEndDate('');
+      setPrNotes('');
+      setPrAttachmentName('');
+      setPrAttachmentDataUrl('');
+      setPrModalOpen(true);
+    },
+    [allowedBranches, defaultBranchId, rawMaterials, products, buildBlankPrLine]
+  );
+
+  const openReviewPurchaseRequest = useCallback(
+    (pr: PurchaseRequest, decision: 'ACCEPTED' | 'REJECTED') => {
+      const sourceItems: PurchaseRequestItem[] =
+        Array.isArray(pr.items) && pr.items.length > 0
+          ? pr.items
+          : [
+              {
+                id: `${pr.id}-item-0`,
+                isNewMaterial: !pr.productId,
+                productId: pr.productId,
+                materialName: pr.materialName,
+                sku: pr.sku,
+                categoryId: pr.categoryId,
+                unit: pr.unit,
+                requestedQty: pr.requestedQty,
+                estimatedUnitPrice: pr.estimatedUnitPrice,
+              },
+            ];
+      setReviewingPr(pr);
+      setReviewDecision(decision);
+      setAcceptedDeliveryDate(decision === 'ACCEPTED' ? pr.deliveryEndDate || '' : '');
+      setReviewNotes('');
+      setReviewItemChoices(
+        sourceItems.map((it) => ({
+          id: it.id,
+          materialName: it.materialName,
+          unit: it.unit,
+          isNewMaterial: it.isNewMaterial || !it.productId,
+          requestedQty: it.requestedQty,
+          accepted: true,
+          acceptedQty: String(it.acceptedQty ?? it.requestedQty),
+          estimatedUnitPrice: it.estimatedUnitPrice,
+        }))
+      );
+    },
+    []
+  );
+
+  const handlePrintSinglePr = useCallback((pr: PurchaseRequest) => {
+    flushSync(() => {
+      setPrintingPr(pr);
+    });
+    document.body.setAttribute('data-print-mode', 'single-pr');
+    window.print();
+    window.setTimeout(() => {
+      document.body.removeAttribute('data-print-mode');
+      setPrintingPr(null);
+    }, 1000);
+  }, []);
+
   useEffect(() => {
     const tabParam = searchParams.get('tab');
+    const reqProd = searchParams.get('requestProductId');
+    const reqBranch = searchParams.get('branchId');
     if (tabParam === 'receiveQueue') {
       setTab('receiveQueue');
+    } else if (tabParam === 'purchaseRequests') {
+      setTab('purchaseRequests');
+    } else if (tabParam === 'transfers') {
+      setTab('transfers');
+    } else if (tabParam === 'analytics') {
+      setTab('analytics');
+    } else if (tabParam === 'health') {
+      setTab('health');
+    } else if (tabParam === 'batches') {
+      setTab('batches');
+    } else if (tabParam === 'movements') {
+      setTab('movements');
+    }
+    if (reqProd && (can('inventory', 'create') || can('inventory', 'update'))) {
+      setTab('purchaseRequests');
+      openCreatePurchaseRequest(reqProd, reqBranch || undefined);
+      setSearchParams({tab: 'purchaseRequests'}, {replace: true});
+      return;
     }
     const action = searchParams.get('action');
     if (!action) return;
@@ -208,7 +462,15 @@ export const InventoryPage: React.FC = () => {
       openOut();
       setSearchParams({}, {replace: true});
     }
-  }, [searchParams, setSearchParams, can, openReceive, openTransfer, openOut]);
+  }, [
+    searchParams,
+    setSearchParams,
+    can,
+    openReceive,
+    openTransfer,
+    openOut,
+    openCreatePurchaseRequest,
+  ]);
 
   const matchesBranchScope = useCallback(
     (bId: string) => {
@@ -348,6 +610,9 @@ export const InventoryPage: React.FC = () => {
         `${purchase.grnNumber} marked as Verified. Click Confirm Receipt to post items into branch stock.`,
         'success'
       );
+      setInspectingPurchase((prev) =>
+        prev && prev.id === purchase.id ? {...prev, status: 'VERIFIED'} : prev
+      );
       await refreshData();
     } catch (err) {
       toast('Verification Failed', getErrorMessage(err), 'error');
@@ -406,6 +671,166 @@ export const InventoryPage: React.FC = () => {
       await refreshData();
     } catch (err) {
       toast('Rejection Failed', getErrorMessage(err), 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  // ==================== PURCHASE REQUEST ACTIONS ====================
+  const updatePrLine = (idx: number, patch: Partial<PrDraftLine>) => {
+    setPrItems((prev) => prev.map((row, i) => (i === idx ? {...row, ...patch} : row)));
+  };
+
+  const handlePrAttachmentChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (!isValidAttachmentFile(file)) {
+      toast(
+        'Unsupported File Type',
+        'Allowed documents: PDF, Word (.doc/.docx), Excel (.xls/.xlsx), CSV, TXT, PNG, JPG, GIF, WEBP.',
+        'warning'
+      );
+      e.target.value = '';
+      return;
+    }
+    if (file.size > 2_500_000) {
+      toast('File Too Large', 'Attached document must be 2.5 MB or smaller.', 'warning');
+      e.target.value = '';
+      return;
+    }
+    setPrAttachmentName(file.name);
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        setPrAttachmentDataUrl(normalizeAttachmentDataUrl(file, reader.result));
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleCreatePurchaseRequest = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!prBranchId || prItems.length === 0) {
+      toast('Validation Error', 'Target branch and at least one requested material are required.', 'warning');
+      return;
+    }
+    for (let i = 0; i < prItems.length; i += 1) {
+      const line = prItems[i];
+      if (line.mode === 'EXISTING' && !line.productId) {
+        toast('Validation Error', `Line #${i + 1}: Please select an existing raw material.`, 'warning');
+        return;
+      }
+      if (line.mode === 'NEW') {
+        if (!line.materialName.trim()) {
+          toast('Validation Error', `Line #${i + 1}: Enter the new raw material name.`, 'warning');
+          return;
+        }
+        if (!line.categoryId) {
+          toast('Validation Error', `Line #${i + 1}: Select a category for "${line.materialName}".`, 'warning');
+          return;
+        }
+      }
+      if (!line.requestedQty || Number(line.requestedQty) <= 0) {
+        toast('Validation Error', `Line #${i + 1}: Requested quantity must be greater than 0.`, 'warning');
+        return;
+      }
+    }
+
+    setSaving(true);
+    try {
+      const res = await api.post<PurchaseRequest>('/purchase-requests', {
+        branchId: prBranchId,
+        items: prItems.map((line) => ({
+          isNewMaterial: line.mode === 'NEW',
+          productId: line.mode === 'EXISTING' ? line.productId : undefined,
+          materialName: line.mode === 'NEW' ? line.materialName.trim() : undefined,
+          categoryId: line.mode === 'NEW' ? line.categoryId : undefined,
+          unit: line.unit,
+          sku: line.mode === 'NEW' && line.sku.trim() ? line.sku.trim().toUpperCase() : undefined,
+          requestedQty: Number(line.requestedQty),
+          estimatedUnitPrice: line.estimatedUnitPrice.trim()
+            ? Number(line.estimatedUnitPrice)
+            : undefined,
+        })),
+        deliveryEndDate: prDeliveryEndDate.trim() || undefined,
+        notes: prNotes.trim(),
+        attachmentName: prAttachmentName || undefined,
+        attachmentDataUrl: prAttachmentDataUrl || undefined,
+      });
+      toast(
+        'Purchase Request Created',
+        `${res.data.requestCode} submitted with ${res.data.items?.length || 1} material line(s).`,
+        'success'
+      );
+      setPrModalOpen(false);
+      await refreshData();
+    } catch (err) {
+      toast('Purchase Request Failed', getErrorMessage(err), 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleReviewPurchaseRequest = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!reviewingPr) return;
+    if (reviewDecision === 'ACCEPTED') {
+      const selected = reviewItemChoices.filter((c) => c.accepted);
+      if (selected.length === 0) {
+        toast(
+          'Select At Least One Material',
+          'Check at least one requested material and enter an accepted quantity.',
+          'warning'
+        );
+        return;
+      }
+      const badQty = selected.find((c) => !c.acceptedQty || Number(c.acceptedQty) <= 0);
+      if (badQty) {
+        toast(
+          'Invalid Accepted Quantity',
+          `Enter a positive accepted quantity for "${badQty.materialName}".`,
+          'warning'
+        );
+        return;
+      }
+    }
+
+    setSaving(true);
+    try {
+      const res = await api.put<PurchaseRequest>(
+        `/purchase-requests/${reviewingPr.id}/review`,
+        {
+          decision: reviewDecision,
+          acceptedDeliveryDate:
+            reviewDecision === 'ACCEPTED' && acceptedDeliveryDate.trim()
+              ? acceptedDeliveryDate.trim()
+              : undefined,
+          reviewNotes: reviewNotes.trim() || undefined,
+          itemReviews:
+            reviewDecision === 'ACCEPTED'
+              ? reviewItemChoices.map((c, index) => ({
+                  id: c.id,
+                  index,
+                  accepted: c.accepted,
+                  acceptedQty: c.accepted ? Number(c.acceptedQty) : 0,
+                }))
+              : undefined,
+        }
+      );
+      toast(
+        reviewDecision === 'ACCEPTED'
+          ? 'Purchase Request Accepted'
+          : 'Purchase Request Rejected',
+        `${res.data.requestCode} marked as ${res.data.status}.`,
+        reviewDecision === 'ACCEPTED' ? 'success' : 'info'
+      );
+      setReviewingPr(null);
+      if (viewingPr?.id === res.data.id) {
+        setViewingPr(res.data);
+      }
+      await refreshData();
+    } catch (err) {
+      toast('Review Failed', getErrorMessage(err), 'error');
     } finally {
       setSaving(false);
     }
@@ -615,7 +1040,10 @@ export const InventoryPage: React.FC = () => {
         b.expiryDate &&
         new Date(b.expiryDate).getTime() <= Date.now() + nearExpiryDays * 86400000
     );
-    return {low, dead, fast, slow, expired, consumedCounts};
+    const actuallyExpired = scopedBatches.filter(
+      (b) => b.expiryDate && new Date(b.expiryDate).getTime() <= Date.now()
+    );
+    return {low, dead, fast, slow, expired, actuallyExpired, consumedCounts};
   }, [
     scopedRawMaterials,
     rawMaterialById,
@@ -657,21 +1085,162 @@ export const InventoryPage: React.FC = () => {
     });
   }, [healthLists.expired, healthTab, q, rawMaterialById, getCategoryName]);
 
+  const branchScopedPurchaseRequests = useMemo(
+    () =>
+      purchaseRequests.filter(
+        (r) => !r.deletedAt && matchesBranchScope(r.branchId)
+      ),
+    [purchaseRequests, matchesBranchScope]
+  );
+
+  const prCounters = useMemo(
+    () => ({
+      pending: branchScopedPurchaseRequests.filter((r) => r.status === 'PENDING').length,
+      accepted: branchScopedPurchaseRequests.filter((r) => r.status === 'ACCEPTED').length,
+      purchased: branchScopedPurchaseRequests.filter((r) => r.status === 'PURCHASED').length,
+      rejected: branchScopedPurchaseRequests.filter((r) => r.status === 'REJECTED').length,
+    }),
+    [branchScopedPurchaseRequests]
+  );
+
+  const filteredPurchaseRequests = useMemo(() => {
+    return branchScopedPurchaseRequests.filter((r) => {
+      if (prStatusFilter !== 'ALL' && r.status !== prStatusFilter) return false;
+      if (!q) return true;
+      const lineMatch = (r.items || []).some(
+        (it) =>
+          it.materialName.toLowerCase().includes(q) ||
+          (it.sku || '').toLowerCase().includes(q) ||
+          (it.categoryName || getCategoryName(it.categoryId)).toLowerCase().includes(q)
+      );
+      return (
+        r.requestCode.toLowerCase().includes(q) ||
+        r.materialName.toLowerCase().includes(q) ||
+        r.sku.toLowerCase().includes(q) ||
+        r.requestedByName.toLowerCase().includes(q) ||
+        (r.reviewedByName || '').toLowerCase().includes(q) ||
+        (r.linkedGrnNumber || '').toLowerCase().includes(q) ||
+        r.notes.toLowerCase().includes(q) ||
+        lineMatch
+      );
+    });
+  }, [branchScopedPurchaseRequests, prStatusFilter, q, getCategoryName]);
+
+  const currentSort = useSortableData(filteredCurrentProducts, {
+    name: (p) => p.name,
+    category: (p) => getCategoryName(p.categoryId),
+    sku: (p) => p.sku,
+    qty: (p) => getScopedProductQty(p),
+    valuation: (p) => getScopedProductQty(p) * p.costPrice,
+    status: (p) => {
+      const qVal = getScopedProductQty(p);
+      return qVal <= 0 ? 0 : qVal <= p.reorderLevel ? 1 : 2;
+    },
+  });
+
+  const prSort = useSortableData(
+    filteredPurchaseRequests,
+    {
+      code: (r) => r.requestCode,
+      created: (r) => r.createdAt,
+      branch: (r) => allBranches.find((b) => b.id === r.branchId)?.name || r.branchId,
+      qty: (r) => r.requestedQty,
+      status: (r) => r.status,
+    },
+    {key: 'created', dir: 'desc'}
+  );
+
+  const queueSort = useSortableData(
+    filteredQueuePurchases,
+    {
+      grn: (p) => p.grnNumber,
+      branch: (p) => allBranches.find((b) => b.id === p.branchId)?.name || p.branchId,
+      supplier: (p) => p.supplierName,
+      date: (p) => p.purchaseDate || p.createdAt,
+      status: (p) => p.status || 'RECEIVED',
+    },
+    {key: 'date', dir: 'desc'}
+  );
+
+  const batchesSort = useSortableData(
+    filteredBatches,
+    {
+      batch: (b) => b.batchNumber,
+      material: (b) => rawMaterialById.get(b.productId)?.name || b.productId,
+      category: (b) => getCategoryName(rawMaterialById.get(b.productId)?.categoryId),
+      branch: (b) => allBranches.find((x) => x.id === b.branchId)?.name || b.branchId,
+      qty: (b) => b.quantity,
+      received: (b) => b.receivedAt,
+      expiry: (b) => b.expiryDate || '9999-12-31',
+    },
+    {key: 'expiry', dir: 'asc'}
+  );
+
+  const movementsSort = useSortableData(
+    filteredMovements,
+    {
+      date: (m) => m.createdAt,
+      type: (m) => m.type,
+      material: (m) => rawMaterialById.get(m.productId)?.name || m.productId,
+      category: (m) => getCategoryName(rawMaterialById.get(m.productId)?.categoryId),
+      branch: (m) => allBranches.find((b) => b.id === m.branchId)?.code || m.branchId,
+      delta: (m) => m.quantity,
+      balance: (m) => m.balanceAfter,
+      actor: (m) => m.actorName,
+    },
+    {key: 'date', dir: 'desc'}
+  );
+
+  const transfersSort = useSortableData(
+    filteredTransfers,
+    {
+      code: (t) => t.transferCode,
+      material: (t) => rawMaterialById.get(t.productId)?.name || t.productId,
+      from: (t) => allBranches.find((b) => b.id === t.fromBranchId)?.name || t.fromBranchId,
+      to: (t) => allBranches.find((b) => b.id === t.toBranchId)?.name || t.toBranchId,
+      qty: (t) => t.quantity,
+      date: (t) => t.createdAt,
+    },
+    {key: 'date', dir: 'desc'}
+  );
+
+  const healthProdSort = useSortableData(activeHealthProducts, {
+    name: (p) => p.name,
+    category: (p) => getCategoryName(p.categoryId),
+    sku: (p) => p.sku,
+    qty: (p) => getScopedProductQty(p),
+    reorder: (p) => p.reorderLevel,
+    used: (p) => healthLists.consumedCounts.get(p.id) || 0,
+  });
+
+  const healthExpSort = useSortableData(activeHealthExpired, {
+    batch: (b) => b.batchNumber,
+    material: (b) => rawMaterialById.get(b.productId)?.name || b.productId,
+    branch: (b) => allBranches.find((x) => x.id === b.branchId)?.name || b.branchId,
+    qty: (b) => b.quantity,
+    expiry: (b) => b.expiryDate || '',
+  });
+
   // Pagination hooks per tab
-  const currentPagination = useTablePagination(filteredCurrentProducts);
-  const queuePagination = useTablePagination(filteredQueuePurchases);
-  const batchesPagination = useTablePagination(filteredBatches);
-  const movementsPagination = useTablePagination(filteredMovements);
-  const transfersPagination = useTablePagination(filteredTransfers);
-  const healthProductPagination = useTablePagination(activeHealthProducts);
-  const healthExpiredPagination = useTablePagination(activeHealthExpired);
+  const currentPagination = useTablePagination(currentSort.sortedItems);
+  const prPagination = useTablePagination(prSort.sortedItems);
+  const queuePagination = useTablePagination(queueSort.sortedItems);
+  const batchesPagination = useTablePagination(batchesSort.sortedItems);
+  const movementsPagination = useTablePagination(movementsSort.sortedItems);
+  const transfersPagination = useTablePagination(transfersSort.sortedItems);
+  const healthProductPagination = useTablePagination(healthProdSort.sortedItems);
+  const healthExpiredPagination = useTablePagination(healthExpSort.sortedItems);
 
   const totalCostVal = scopedRawMaterials.reduce(
     (s, p) => s + getScopedProductQty(p) * p.costPrice,
     0
   );
+  const totalAvailableUnits = scopedRawMaterials.reduce(
+    (s, p) => s + getScopedProductQty(p),
+    0
+  );
 
-  const exportRows = filteredCurrentProducts.map((p) => {
+  const exportRows = currentSort.sortedItems.map((p) => {
     const qty = getScopedProductQty(p);
     return {
       sku: p.sku,
@@ -686,58 +1255,155 @@ export const InventoryPage: React.FC = () => {
   });
 
   const canVerifyOrConfirm = can('inventory', 'update');
+  const canCreatePurchaseRequest = can('inventory', 'create') || can('inventory', 'update');
+  const canReviewPurchaseRequest = can('purchases', 'update') || can('purchases', 'create');
 
   return (
     <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <h1
-            className="text-2xl font-bold tracking-tight"
-            style={{color: 'var(--brand-primary)'}}
-          >
-            Raw Materials Inventory, Batches & Branch Transfers
-          </h1>
-          <p className="text-xs sm:text-sm text-black dark:text-white mt-1">
-            Raw Materials Stock Valuation:{' '}
-            <span className="font-mono font-semibold tabular-nums">
-              {Math.round(totalCostVal).toLocaleString()} {currency}
-            </span>{' '}
-            cost · Recipe-created items live in Products
-          </p>
-        </div>
+      <ErpPageHeader
+        title="Inventory & Warehouse Control"
+        subtitle={`Scoped Raw Materials Valuation: ${Math.round(totalCostVal).toLocaleString()} ${currency} across ${scopedRawMaterials.length} SKU(s)`}
+        badge={
+          branchFilter === 'ALL'
+            ? 'All Allowed Branches'
+            : allBranches.find((b) => b.id === branchFilter)?.code
+        }
+        actions={
+          <>
+            <ExportToolbar
+              filename="guansa-raw-materials-inventory"
+              title="Raw Materials Inventory Valuation Report"
+              columns={[
+                {header: 'SKU', key: 'sku'},
+                {header: 'Raw Material', key: 'name'},
+                {header: 'Category', key: 'category'},
+                {header: 'Unit', key: 'unit'},
+                {header: 'Quantity', key: 'qty'},
+                {header: 'Unit Cost', key: 'costPrice'},
+                {header: 'Valuation', key: 'valuation'},
+              ]}
+              rows={exportRows}
+            />
+            {can('inventory', 'update') && (
+              <button
+                type="button"
+                onClick={openTransfer}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-[8px] border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700"
+              >
+                <ArrowLeftRight className="w-3.5 h-3.5" />
+                Transfer
+              </button>
+            )}
+            {can('inventory', 'update') && (
+              <button
+                type="button"
+                onClick={openOut}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-[8px] border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700"
+              >
+                <ArrowUpFromLine className="w-3.5 h-3.5" />
+                Stock Out
+              </button>
+            )}
+            {can('inventory', 'create') && (
+              <button
+                type="button"
+                onClick={openReceive}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-[8px] border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700"
+              >
+                <ArrowDownToLine className="w-3.5 h-3.5" />
+                Receive GRN
+              </button>
+            )}
+            {canCreatePurchaseRequest && (
+              <button
+                type="button"
+                onClick={() => openCreatePurchaseRequest()}
+                style={{backgroundColor: 'var(--brand-btn)'}}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-[8px] text-xs font-semibold text-white hover:opacity-95"
+              >
+                <ClipboardPlus className="w-3.5 h-3.5" />
+                Purchase Request
+              </button>
+            )}
+          </>
+        }
+      />
 
-        <div className="flex flex-wrap items-center gap-2">
-          <ExportToolbar
-            filename="guansa-raw-materials-inventory"
-            title="Raw Materials Inventory Valuation Report"
-            columns={[
-              {header: 'SKU', key: 'sku'},
-              {header: 'Raw Material', key: 'name'},
-              {header: 'Category', key: 'category'},
-              {header: 'Unit', key: 'unit'},
-              {header: 'Quantity', key: 'qty'},
-              {header: 'Unit Cost', key: 'costPrice'},
-              {header: 'Valuation', key: 'valuation'},
-            ]}
-            rows={exportRows}
-          />
-        </div>
+      {/* 5 Inventory Summary KPI Cards */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3.5">
+        <ErpKpiCard
+          label="Stock Value"
+          value={`${Math.round(totalCostVal).toLocaleString()} ${currency}`}
+          icon={Wallet}
+          tone="primary"
+          subtitle={`${scopedRawMaterials.length} raw material SKU(s)`}
+          active={tab === 'current'}
+          onClick={() => setTab('current')}
+        />
+        <ErpKpiCard
+          label="Total Available Stock"
+          value={Number(totalAvailableUnits.toFixed(1)).toLocaleString()}
+          icon={Boxes}
+          tone="success"
+          subtitle="Aggregate units in warehouse"
+          active={tab === 'current'}
+          onClick={() => setTab('current')}
+        />
+        <ErpKpiCard
+          label="Low Stock Items"
+          value={healthLists.low.length}
+          icon={AlertTriangle}
+          tone={healthLists.low.length > 0 ? 'warning' : 'success'}
+          subtitle="At or below reorder level"
+          active={tab === 'health' && healthTab === 'low'}
+          onClick={() => {
+            setTab('health');
+            setHealthTab('low');
+          }}
+        />
+        <ErpKpiCard
+          label="Expired Items"
+          value={healthLists.actuallyExpired.length}
+          icon={CalendarX2}
+          tone={healthLists.actuallyExpired.length > 0 ? 'danger' : 'neutral'}
+          subtitle={`${healthLists.expired.length} near expiry (${nearExpiryDays}d)`}
+          active={tab === 'health' && healthTab === 'expired'}
+          onClick={() => {
+            setTab('health');
+            setHealthTab('expired');
+          }}
+        />
+        <ErpKpiCard
+          label="Transfer Requests"
+          value={filteredTransfers.length}
+          icon={ArrowLeftRight}
+          tone="neutral"
+          subtitle={`${prCounters.pending} pending PRO/RFQ`}
+          active={tab === 'transfers'}
+          onClick={() => setTab('transfers')}
+        />
       </div>
 
       {/* Sub-navigation Tabs */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-1 p-1 rounded-xl border border-[var(--brand-primary)] bg-white dark:bg-slate-900">
+      <div className="erp-card p-3 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-1">
           {[
             {id: 'current', label: 'Current Stock', icon: Boxes},
             {
+              id: 'purchaseRequests',
+              label: `Purchase Requests (${prCounters.pending})`,
+              icon: FileText,
+            },
+            {
               id: 'receiveQueue',
-              label: `Stock Receive Queue (${queueCounters.pending + queueCounters.verified})`,
+              label: `Receive Queue (${queueCounters.pending + queueCounters.verified})`,
               icon: ClipboardCheck,
             },
-            {id: 'batches', label: 'Batches & Expiry', icon: Layers},
+            {id: 'transfers', label: `Transfer (${filteredTransfers.length})`, icon: ArrowLeftRight},
             {id: 'movements', label: 'Movement History', icon: History},
-            {id: 'transfers', label: 'Branch Transfers', icon: ArrowLeftRight},
-            {id: 'health', label: 'Stock Health Reports', icon: ShieldAlert},
+            {id: 'batches', label: 'Batches & Expiry', icon: Layers},
+            {id: 'analytics', label: 'Analytics', icon: BarChart3},
+            {id: 'health', label: 'Stock Health', icon: ShieldAlert},
           ].map((t) => {
             const Icon = t.icon;
             const active = tab === t.id;
@@ -751,8 +1417,10 @@ export const InventoryPage: React.FC = () => {
                     ? {backgroundColor: 'var(--brand-primary)', color: '#ffffff'}
                     : undefined
                 }
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg whitespace-nowrap ${
-                  active ? 'shadow-xs' : 'text-black dark:text-white'
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-[8px] whitespace-nowrap transition-colors ${
+                  active
+                    ? 'shadow-2xs'
+                    : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
                 }`}
               >
                 <Icon className="w-3.5 h-3.5" />
@@ -764,13 +1432,13 @@ export const InventoryPage: React.FC = () => {
 
         <div className="flex flex-wrap items-center gap-2">
           <div className="relative min-w-[220px]">
-            <Search className="w-4 h-4 text-black dark:text-white absolute left-3 top-2.5" />
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
             <input
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search raw material, category, SKU, barcode, batch..."
-              className="w-full pl-9 pr-3 py-2 text-xs sm:text-sm rounded-xl border border-[var(--brand-primary)] bg-white dark:bg-slate-800 text-black dark:text-white"
+              placeholder="Search raw material, category, SKU, batch..."
+              className="w-full pl-9 pr-3 py-2 text-xs sm:text-sm rounded-[8px] border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white"
             />
           </div>
           <BranchFilterSelect value={branchFilter} onChange={setBranchFilter} />
@@ -779,349 +1447,795 @@ export const InventoryPage: React.FC = () => {
 
       {/* TAB 1: CURRENT STOCK */}
       {tab === 'current' && (
-        <>
-          <TablePaginationBar
-            totalItems={currentPagination.totalItems}
-            startRecord={currentPagination.startRecord}
-            endRecord={currentPagination.endRecord}
-            currentPage={currentPagination.currentPage}
-            totalPages={currentPagination.totalPages}
-            pageSize={currentPagination.pageSize}
-            onPageSizeChange={currentPagination.setPageSize}
-            onPageChange={currentPagination.setCurrentPage}
-          />
-          <div className="rounded-2xl border border-[var(--brand-primary)] bg-white dark:bg-slate-900 overflow-x-auto">
-            <table className="w-full text-left border-collapse">
+        <div className="erp-card overflow-hidden">
+          <div className="p-3.5 border-b border-slate-200 dark:border-slate-800">
+            <TablePaginationBar
+              totalItems={currentPagination.totalItems}
+              startRecord={currentPagination.startRecord}
+              endRecord={currentPagination.endRecord}
+              currentPage={currentPagination.currentPage}
+              totalPages={currentPagination.totalPages}
+              pageSize={currentPagination.pageSize}
+              onPageSizeChange={currentPagination.setPageSize}
+              onPageChange={currentPagination.setCurrentPage}
+            />
+          </div>
+          <div className="erp-table-wrap">
+            <table className="erp-table">
               <thead>
-                <tr className="border-b border-[var(--brand-primary)]/30 text-xs font-semibold text-black dark:text-white">
-                  <th className="py-3.5 px-4">Raw Material</th>
-                  <th className="py-3.5 px-4">Category</th>
-                  <th className="py-3.5 px-4">SKU</th>
+                <tr>
+                  <SortableTh
+                    label="Raw Material"
+                    sortKey="name"
+                    sort={currentSort.sort}
+                    onSort={currentSort.toggleSort}
+                  />
+                  <SortableTh
+                    label="Category"
+                    sortKey="category"
+                    sort={currentSort.sort}
+                    onSort={currentSort.toggleSort}
+                  />
+                  <SortableTh
+                    label="SKU"
+                    sortKey="sku"
+                    sort={currentSort.sort}
+                    onSort={currentSort.toggleSort}
+                  />
                   {displayedBranchColumns.map((b) => (
-                    <th key={b.id} className="py-3.5 px-4 text-right">
+                    <th
+                      key={b.id}
+                      className="sticky top-0 z-10 bg-slate-50 dark:bg-slate-800/95 border-b border-slate-200 dark:border-slate-700 px-3.5 py-2.5 text-xs font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-300 text-right whitespace-nowrap"
+                    >
                       {b.code}
                     </th>
                   ))}
-                  <th className="py-3.5 px-4 text-right">Total Qty</th>
-                  <th className="py-3.5 px-4 text-right">Valuation ({currency})</th>
-                  <th className="py-3.5 px-4">Status</th>
+                  <SortableTh
+                    label="Total Qty"
+                    sortKey="qty"
+                    sort={currentSort.sort}
+                    onSort={currentSort.toggleSort}
+                    align="right"
+                  />
+                  <SortableTh
+                    label={`Valuation (${currency})`}
+                    sortKey="valuation"
+                    sort={currentSort.sort}
+                    onSort={currentSort.toggleSort}
+                    align="right"
+                  />
+                  <SortableTh
+                    label="Status"
+                    sortKey="status"
+                    sort={currentSort.sort}
+                    onSort={currentSort.toggleSort}
+                  />
+                  {canCreatePurchaseRequest && (
+                    <th className="sticky top-0 z-10 bg-slate-50 dark:bg-slate-800/95 border-b border-slate-200 dark:border-slate-700 px-3.5 py-2.5 text-xs font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-300 text-right">
+                      Action
+                    </th>
+                  )}
                 </tr>
               </thead>
-              <tbody className="divide-y divide-[var(--brand-primary)]/20 text-sm">
+              <tbody>
                 {currentPagination.paginatedItems.map((p) => {
                   const displayQty = getScopedProductQty(p);
                   const val = displayQty * p.costPrice;
-                  const status =
+                  const statusTone =
                     displayQty <= 0
-                      ? 'Out of Stock'
+                      ? {label: 'Out of Stock', tone: 'danger' as const}
                       : displayQty <= p.reorderLevel
-                      ? 'Low Stock'
-                      : 'Healthy';
+                      ? {label: 'Low Stock', tone: 'warning' as const}
+                      : {label: 'Healthy', tone: 'success' as const};
 
                   return (
-                    <tr key={p.id} className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40">
-                      <td className="py-3 px-4 font-semibold text-black dark:text-white">
-                        {p.name}
+                    <tr key={p.id}>
+                      <td className="font-semibold text-slate-900 dark:text-white">
+                        <div>{p.name}</div>
+                        <div className="text-[11px] font-normal text-slate-500">
+                          Reorder at {p.reorderLevel} {p.unit}
+                        </div>
                       </td>
-                      <td className="py-3 px-4 text-xs text-black dark:text-white">
+                      <td className="text-xs text-slate-600 dark:text-slate-300">
                         {getCategoryName(p.categoryId)}
                       </td>
-                      <td className="py-3 px-4 font-mono text-xs text-black dark:text-white">
-                        {p.sku}
-                      </td>
+                      <td className="font-mono text-xs">{p.sku}</td>
                       {displayedBranchColumns.map((b) => (
                         <td
                           key={b.id}
-                          className="py-3 px-4 text-right font-mono tabular-nums text-xs text-black dark:text-white"
+                          className="text-right font-mono tabular-nums text-xs"
                         >
                           {p.branchStocks[b.id] ?? 0}
                         </td>
                       ))}
-                      <td className="py-3 px-4 text-right font-mono tabular-nums text-xs font-bold text-black dark:text-white">
+                      <td className="text-right font-mono tabular-nums font-bold text-slate-900 dark:text-white">
                         {displayQty} {p.unit}
                       </td>
-                      <td className="py-3 px-4 text-right font-mono tabular-nums text-xs text-black dark:text-white">
+                      <td className="text-right font-mono tabular-nums">
                         {Math.round(val).toLocaleString()}
                       </td>
-                      <td className="py-3 px-4 text-xs font-semibold">
-                        <span
-                          className={
-                            status === 'Out of Stock'
-                              ? 'text-red-600 dark:text-red-400'
-                              : status === 'Low Stock'
-                              ? 'text-amber-600 dark:text-amber-400'
-                              : 'text-emerald-600 dark:text-emerald-400'
-                          }
-                        >
-                          {status}
-                        </span>
+                      <td>
+                        <ErpStatusBadge label={statusTone.label} tone={statusTone.tone} />
                       </td>
+                      {canCreatePurchaseRequest && (
+                        <td className="text-right whitespace-nowrap">
+                          {statusTone.label !== 'Healthy' ? (
+                            <button
+                              type="button"
+                              onClick={() => openCreatePurchaseRequest(p.id)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[8px] text-xs font-semibold border border-[var(--brand-primary)] text-[var(--brand-primary)] hover:bg-blue-50 dark:hover:bg-blue-950/40"
+                              title="Create Purchase Request for low stock"
+                            >
+                              <ClipboardPlus className="w-3.5 h-3.5" />
+                              Request Purchase
+                            </button>
+                          ) : (
+                            <span className="text-xs text-slate-400">—</span>
+                          )}
+                        </td>
+                      )}
                     </tr>
                   );
                 })}
-                {filteredCurrentProducts.length === 0 && (
-                  <tr>
-                    <td
-                      colSpan={displayedBranchColumns.length + 6}
-                      className="py-10 text-center text-xs text-black dark:text-white"
-                    >
-                      No raw materials match the selected filter.
-                    </td>
-                  </tr>
-                )}
               </tbody>
             </table>
+            {filteredCurrentProducts.length === 0 && (
+              <ErpEmptyState
+                icon={Boxes}
+                title="No raw materials match the filter"
+                description="Try clearing the search query or selecting another branch."
+              />
+            )}
           </div>
-        </>
+        </div>
+      )}
+
+      {/* TAB 1B: PURCHASE REQUESTS & HISTORY */}
+      {tab === 'purchaseRequests' && (
+        <div className="space-y-4">
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
+            <ErpKpiCard
+              label="Pending Review"
+              value={prCounters.pending}
+              icon={Clock}
+              tone="warning"
+              active={prStatusFilter === 'PENDING'}
+              onClick={() => setPrStatusFilter(prStatusFilter === 'PENDING' ? 'ALL' : 'PENDING')}
+            />
+            <ErpKpiCard
+              label="Accepted Requests"
+              value={prCounters.accepted}
+              icon={CheckCircle2}
+              tone="primary"
+              active={prStatusFilter === 'ACCEPTED'}
+              onClick={() => setPrStatusFilter(prStatusFilter === 'ACCEPTED' ? 'ALL' : 'ACCEPTED')}
+            />
+            <ErpKpiCard
+              label="Purchased (GRN Linked)"
+              value={prCounters.purchased}
+              icon={ShoppingCart}
+              tone="success"
+              active={prStatusFilter === 'PURCHASED'}
+              onClick={() => setPrStatusFilter(prStatusFilter === 'PURCHASED' ? 'ALL' : 'PURCHASED')}
+            />
+            <ErpKpiCard
+              label="Rejected"
+              value={prCounters.rejected}
+              icon={XCircle}
+              tone="danger"
+              active={prStatusFilter === 'REJECTED'}
+              onClick={() => setPrStatusFilter(prStatusFilter === 'REJECTED' ? 'ALL' : 'REJECTED')}
+            />
+          </div>
+
+          <div className="erp-card overflow-hidden">
+            <div className="p-3.5 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  aria-label="Filter purchase request history by status"
+                  value={prStatusFilter}
+                  onChange={(e) =>
+                    setPrStatusFilter(e.target.value as 'ALL' | PurchaseRequestStatus)
+                  }
+                  className="px-3 py-2 text-xs sm:text-sm rounded-[8px] border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white font-medium"
+                >
+                  <option value="ALL">Purchase Request History (All)</option>
+                  <option value="PENDING">Pending Review</option>
+                  <option value="ACCEPTED">Accepted (Ready for Purchase)</option>
+                  <option value="PURCHASED">Purchased (GRN Recorded)</option>
+                  <option value="REJECTED">Rejected</option>
+                </select>
+
+                {canCreatePurchaseRequest && (
+                  <button
+                    type="button"
+                    onClick={() => openCreatePurchaseRequest()}
+                    style={{backgroundColor: 'var(--brand-btn)'}}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-[8px] text-xs font-semibold text-white hover:opacity-95 whitespace-nowrap"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    New Purchase Request
+                  </button>
+                )}
+              </div>
+
+              <TablePaginationBar
+                totalItems={prPagination.totalItems}
+                startRecord={prPagination.startRecord}
+                endRecord={prPagination.endRecord}
+                currentPage={prPagination.currentPage}
+                totalPages={prPagination.totalPages}
+                pageSize={prPagination.pageSize}
+                onPageSizeChange={prPagination.setPageSize}
+                onPageChange={prPagination.setCurrentPage}
+              />
+            </div>
+
+            <div className="erp-table-wrap">
+              <table className="erp-table">
+                <thead>
+                  <tr>
+                    <SortableTh
+                      label="PRO / RFQ ID"
+                      sortKey="code"
+                      sort={prSort.sort}
+                      onSort={prSort.toggleSort}
+                    />
+                    <SortableTh
+                      label="Created Date"
+                      sortKey="created"
+                      sort={prSort.sort}
+                      onSort={prSort.toggleSort}
+                    />
+                    <th className="sticky top-0 z-10 bg-slate-50 dark:bg-slate-800/95 border-b border-slate-200 dark:border-slate-700 px-3.5 py-2.5 text-xs font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-300">
+                      Requested Materials
+                    </th>
+                    <SortableTh
+                      label="Branch"
+                      sortKey="branch"
+                      sort={prSort.sort}
+                      onSort={prSort.toggleSort}
+                    />
+                    <SortableTh
+                      label="Req / Accepted Qty"
+                      sortKey="qty"
+                      sort={prSort.sort}
+                      onSort={prSort.toggleSort}
+                      align="right"
+                    />
+                    <th className="sticky top-0 z-10 bg-slate-50 dark:bg-slate-800/95 border-b border-slate-200 dark:border-slate-700 px-3.5 py-2.5 text-xs font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-300 text-right">
+                      Est. Price (Opt)
+                    </th>
+                    <th className="sticky top-0 z-10 bg-slate-50 dark:bg-slate-800/95 border-b border-slate-200 dark:border-slate-700 px-3.5 py-2.5 text-xs font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-300">
+                      Delivery Dates
+                    </th>
+                    <th className="sticky top-0 z-10 bg-slate-50 dark:bg-slate-800/95 border-b border-slate-200 dark:border-slate-700 px-3.5 py-2.5 text-xs font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-300">
+                      History &amp; Audit
+                    </th>
+                    <SortableTh
+                      label="Status"
+                      sortKey="status"
+                      sort={prSort.sort}
+                      onSort={prSort.toggleSort}
+                    />
+                    <th className="sticky top-0 z-10 bg-slate-50 dark:bg-slate-800/95 border-b border-slate-200 dark:border-slate-700 px-3.5 py-2.5 text-xs font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-300 text-right">
+                      Actions
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {prPagination.paginatedItems.map((pr) => {
+                    const meta = PR_STATUS_META[pr.status] || PR_STATUS_META.PENDING;
+                    const prTone =
+                      pr.status === 'PENDING'
+                        ? 'warning'
+                        : pr.status === 'ACCEPTED'
+                        ? 'primary'
+                        : pr.status === 'PURCHASED'
+                        ? 'success'
+                        : 'danger';
+                    const br = allBranches.find((b) => b.id === pr.branchId);
+                    const prLines =
+                      Array.isArray(pr.items) && pr.items.length > 0
+                        ? pr.items
+                        : [
+                            {
+                              id: `${pr.id}-0`,
+                              isNewMaterial: !pr.productId,
+                              productId: pr.productId,
+                              materialName: pr.materialName,
+                              sku: pr.sku,
+                              categoryId: pr.categoryId,
+                              unit: pr.unit,
+                              requestedQty: pr.requestedQty,
+                              estimatedUnitPrice: pr.estimatedUnitPrice,
+                            } as PurchaseRequestItem,
+                          ];
+                    const acceptedLines = prLines.filter((it) => it.accepted !== false);
+                    const totalEst = prLines.reduce(
+                      (s, it) =>
+                        it.estimatedUnitPrice !== undefined
+                          ? s + Number(it.acceptedQty ?? it.requestedQty) * it.estimatedUnitPrice
+                          : s,
+                      0
+                    );
+                    const hasAnyEst = prLines.some((it) => it.estimatedUnitPrice !== undefined);
+                    return (
+                      <tr key={pr.id} className="align-top">
+                        <td className="font-mono text-xs whitespace-nowrap">
+                          <div className="font-bold text-[#2563EB] dark:text-blue-400">
+                            {pr.requestCode}
+                          </div>
+                          {pr.attachmentName && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setViewingAttachment({
+                                  name: pr.attachmentName || `${pr.requestCode}-doc`,
+                                  dataUrl: pr.attachmentDataUrl,
+                                })
+                              }
+                              className="inline-flex items-center gap-1 mt-1 text-[11px] font-sans text-[#2563EB] dark:text-blue-400 hover:underline"
+                            >
+                              <Paperclip className="w-3 h-3" />
+                              Attachment
+                            </button>
+                          )}
+                        </td>
+                        <td className="font-mono text-xs whitespace-nowrap">
+                          <div className="font-medium">
+                            {new Date(pr.createdAt).toLocaleDateString()}
+                          </div>
+                          <div className="text-[11px] text-slate-500">
+                            {new Date(pr.createdAt).toLocaleTimeString()}
+                          </div>
+                        </td>
+                        <td className="text-xs min-w-[220px]">
+                          <div className="space-y-1">
+                            {prLines.slice(0, 3).map((it, idx) => (
+                              <div key={it.id || idx} className="flex flex-wrap items-center gap-1.5">
+                                <span className="font-semibold">{it.materialName}</span>
+                                {it.isNewMaterial || !it.productId ? (
+                                  <ErpStatusBadge label="New" tone="warning" />
+                                ) : null}
+                                <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                                  ({it.requestedQty} {it.unit}
+                                  {pr.status === 'ACCEPTED' || pr.status === 'PURCHASED'
+                                    ? it.accepted === false
+                                      ? ' · Declined'
+                                      : ` → Acc: ${it.acceptedQty ?? it.requestedQty}`
+                                    : ''}
+                                  )
+                                </span>
+                              </div>
+                            ))}
+                            {prLines.length > 3 && (
+                              <div className="text-[11px] text-[#2563EB] font-medium">
+                                +{prLines.length - 3} more material(s) (click View)
+                              </div>
+                            )}
+                          </div>
+                          {pr.notes && (
+                            <div className="text-[11px] text-slate-500 mt-1">{pr.notes}</div>
+                          )}
+                        </td>
+                        <td className="text-xs whitespace-nowrap">{br?.name || pr.branchId}</td>
+                        <td className="text-right font-mono tabular-nums text-xs whitespace-nowrap">
+                          <div className="font-bold">
+                            {pr.requestedQty} {pr.unit}
+                          </div>
+                          {(pr.status === 'ACCEPTED' || pr.status === 'PURCHASED') && (
+                            <div className="text-[11px] text-[#2563EB] dark:text-blue-400 font-semibold">
+                              Acc:{' '}
+                              {pr.acceptedTotalQty ??
+                                acceptedLines.reduce(
+                                  (s, it) => s + Number(it.acceptedQty ?? it.requestedQty),
+                                  0
+                                )}{' '}
+                              {pr.unit}
+                            </div>
+                          )}
+                        </td>
+                        <td className="text-right font-mono tabular-nums text-xs whitespace-nowrap">
+                          {hasAnyEst ? (
+                            <div>
+                              {prLines.length === 1 && prLines[0].estimatedUnitPrice !== undefined && (
+                                <div>
+                                  {prLines[0].estimatedUnitPrice.toLocaleString()} {currency}/
+                                  {prLines[0].unit}
+                                </div>
+                              )}
+                              <div className="text-[11px] text-slate-500 font-semibold">
+                                Est: {totalEst.toLocaleString()} {currency}
+                              </div>
+                            </div>
+                          ) : (
+                            <span className="text-slate-400 font-sans">Not specified</span>
+                          )}
+                        </td>
+                        <td className="text-xs font-mono whitespace-nowrap">
+                          <div>End: {pr.deliveryEndDate || '—'}</div>
+                          {pr.acceptedDeliveryDate && (
+                            <div className="text-[11px] text-[#2563EB] dark:text-blue-400 font-semibold">
+                              Accepted: {pr.acceptedDeliveryDate}
+                            </div>
+                          )}
+                        </td>
+                        <td className="text-xs">
+                          <div>Req: {pr.requestedByName}</div>
+                          {pr.reviewedByName && (
+                            <div className="text-[11px] text-slate-500">
+                              Rev: {pr.reviewedByName}
+                              {pr.reviewedAt
+                                ? ` (${new Date(pr.reviewedAt).toLocaleString()})`
+                                : ''}
+                            </div>
+                          )}
+                          {pr.reviewNotes && (
+                            <div className="text-[11px] italic text-slate-500">
+                              &ldquo;{pr.reviewNotes}&rdquo;
+                            </div>
+                          )}
+                          {pr.linkedGrnNumber && (
+                            <div className="text-[11px] font-mono font-semibold text-emerald-700 dark:text-emerald-400">
+                              GRN: {pr.linkedGrnNumber}
+                              {pr.purchasedByName ? ` · ${pr.purchasedByName}` : ''}
+                            </div>
+                          )}
+                        </td>
+                        <td className="whitespace-nowrap">
+                          <ErpStatusBadge label={meta.label} tone={prTone} />
+                        </td>
+                        <td className="text-right whitespace-nowrap">
+                          <div className="inline-flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => setViewingPr(pr)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[8px] text-xs font-semibold border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
+                              title="View PRO/RFQ details & print"
+                            >
+                              <Eye className="w-3.5 h-3.5" />
+                              View
+                            </button>
+                            {pr.status === 'PENDING' && canReviewPurchaseRequest && (
+                              <button
+                                type="button"
+                                onClick={() => navigate('/purchases?tab=requests')}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[8px] text-xs font-semibold border border-[var(--brand-primary)] text-[var(--brand-primary)] hover:bg-[var(--brand-primary-soft)]"
+                                title="Review incoming request in Purchases > Purchase Requests"
+                              >
+                                <ShoppingCart className="w-3.5 h-3.5" />
+                                Review in Purchases
+                              </button>
+                            )}
+                            {pr.status === 'ACCEPTED' && can('purchases', 'create') && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  navigate('/purchases?tab=recorded', {
+                                    state: {fromPurchaseRequest: pr},
+                                  })
+                                }
+                                style={{backgroundColor: 'var(--brand-btn)'}}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[8px] text-xs font-semibold text-white hover:opacity-95"
+                              >
+                                <ShoppingCart className="w-3.5 h-3.5" />
+                                Record in Purchases
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+              {filteredPurchaseRequests.length === 0 && (
+                <ErpEmptyState
+                  icon={FileText}
+                  title="No purchase requests match the selected filter"
+                  description="Create a new PRO/RFQ or adjust the status filter."
+                />
+              )}
+            </div>
+          </div>
+        </div>
       )}
 
       {/* TAB 2: STOCK RECEIVE QUEUE (CONTROLLED PURCHASE VERIFICATION) */}
       {tab === 'receiveQueue' && (
         <div className="space-y-4">
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-            <div className="rounded-2xl border border-[var(--brand-primary)] bg-white dark:bg-slate-900 p-4 flex items-center justify-between">
-              <div>
-                <p className="text-xs font-medium text-black dark:text-white">Pending Receipts</p>
-                <p className="text-2xl font-bold font-mono tabular-nums text-amber-600 dark:text-amber-400">
-                  {queueCounters.pending}
-                </p>
-              </div>
-              <Clock className="w-5 h-5 text-amber-500" />
-            </div>
-            <div className="rounded-2xl border border-[var(--brand-primary)] bg-white dark:bg-slate-900 p-4 flex items-center justify-between">
-              <div>
-                <p className="text-xs font-medium text-black dark:text-white">Verified Receipts</p>
-                <p className="text-2xl font-bold font-mono tabular-nums text-[#0787F5]">
-                  {queueCounters.verified}
-                </p>
-              </div>
-              <ClipboardCheck className="w-5 h-5 text-[#0787F5]" />
-            </div>
-            <div className="rounded-2xl border border-[var(--brand-primary)] bg-white dark:bg-slate-900 p-4 flex items-center justify-between">
-              <div>
-                <p className="text-xs font-medium text-black dark:text-white">Received Stock</p>
-                <p className="text-2xl font-bold font-mono tabular-nums text-emerald-600 dark:text-emerald-400">
-                  {queueCounters.received}
-                </p>
-              </div>
-              <CheckCircle2 className="w-5 h-5 text-emerald-600" />
-            </div>
-            <div className="rounded-2xl border border-[var(--brand-primary)] bg-white dark:bg-slate-900 p-4 flex items-center justify-between">
-              <div>
-                <p className="text-xs font-medium text-black dark:text-white">Rejected Receipts</p>
-                <p className="text-2xl font-bold font-mono tabular-nums text-red-600 dark:text-red-400">
-                  {queueCounters.rejected}
-                </p>
-              </div>
-              <XCircle className="w-5 h-5 text-red-500" />
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <select
-              aria-label="Filter stock receive queue"
-              value={queueFilter}
-              onChange={(e) => setQueueFilter(e.target.value as QueueStatusFilter)}
-              className="px-3 py-2 text-xs sm:text-sm rounded-xl border border-[var(--brand-primary)] bg-white dark:bg-slate-800 text-black dark:text-white font-medium"
-            >
-              <option value="QUEUE">Active Queue (Pending / Verified / Rejected)</option>
-              <option value="PENDING_VERIFICATION">Pending Verification Only</option>
-              <option value="VERIFIED">Verified (Awaiting Receipt Confirm)</option>
-              <option value="RECEIVED">Received (Completed)</option>
-              <option value="REJECTED">Rejected Only</option>
-              <option value="ALL">All Submitted Purchases</option>
-            </select>
-
-            <TablePaginationBar
-              totalItems={queuePagination.totalItems}
-              startRecord={queuePagination.startRecord}
-              endRecord={queuePagination.endRecord}
-              currentPage={queuePagination.currentPage}
-              totalPages={queuePagination.totalPages}
-              pageSize={queuePagination.pageSize}
-              onPageSizeChange={queuePagination.setPageSize}
-              onPageChange={queuePagination.setCurrentPage}
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
+            <ErpKpiCard
+              label="Pending Receipts"
+              value={queueCounters.pending}
+              icon={Clock}
+              tone="warning"
+              active={queueFilter === 'PENDING_VERIFICATION'}
+              onClick={() => setQueueFilter('PENDING_VERIFICATION')}
+            />
+            <ErpKpiCard
+              label="Verified Receipts"
+              value={queueCounters.verified}
+              icon={ClipboardCheck}
+              tone="primary"
+              active={queueFilter === 'VERIFIED'}
+              onClick={() => setQueueFilter('VERIFIED')}
+            />
+            <ErpKpiCard
+              label="Received Stock"
+              value={queueCounters.received}
+              icon={CheckCircle2}
+              tone="success"
+              active={queueFilter === 'RECEIVED'}
+              onClick={() => setQueueFilter('RECEIVED')}
+            />
+            <ErpKpiCard
+              label="Rejected Receipts"
+              value={queueCounters.rejected}
+              icon={XCircle}
+              tone="danger"
+              active={queueFilter === 'REJECTED'}
+              onClick={() => setQueueFilter('REJECTED')}
             />
           </div>
 
-          <div className="rounded-2xl border border-[var(--brand-primary)] bg-white dark:bg-slate-900 overflow-x-auto">
-            <table className="w-full text-left border-collapse">
-              <thead>
-                <tr className="border-b border-[var(--brand-primary)]/30 text-xs font-semibold text-black dark:text-white">
-                  <th className="py-3.5 px-4">GRN #</th>
-                  <th className="py-3.5 px-4">Items & Qty / Unit</th>
-                  <th className="py-3.5 px-4">Warehouse / Branch</th>
-                  <th className="py-3.5 px-4">Supplier</th>
-                  <th className="py-3.5 px-4">Purchase Date</th>
-                  <th className="py-3.5 px-4">Recorded By</th>
-                  <th className="py-3.5 px-4">Status</th>
-                  <th className="py-3.5 px-4 text-right">Verification Actions</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[var(--brand-primary)]/20 text-sm">
-                {queuePagination.paginatedItems.map((pur) => {
-                  const status = pur.status || 'RECEIVED';
-                  const meta = QUEUE_STATUS_META[status] || QUEUE_STATUS_META.RECEIVED;
-                  const br = allBranches.find((b) => b.id === pur.branchId);
-                  return (
-                    <tr key={pur.id} className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40">
-                      <td className="py-3 px-4 font-mono text-xs font-semibold text-black dark:text-white">
-                        <div>{pur.grnNumber}</div>
-                        <div className="text-[11px] font-normal">
-                          {pur.totalAmount.toLocaleString()} {currency}
-                        </div>
-                      </td>
-                      <td className="py-3 px-4 text-xs text-black dark:text-white">
-                        <div className="space-y-0.5">
-                          {pur.items.slice(0, 3).map((it, i) => {
-                            const prod = products.find((p) => p.id === it.productId);
-                            const catName =
-                              it.categoryName ||
-                              categories.find((c) => c.id === (it.categoryId || prod?.categoryId))?.name;
-                            const matName = it.materialName || prod?.name || it.productId || 'Material';
-                            const matUnit = it.unit || prod?.unit || '';
-                            return (
-                              <div key={i} className="font-mono text-[11px]">
-                                <span className="font-sans font-semibold">{matName}</span>
-                                {catName ? (
-                                  <span className="font-sans opacity-75"> ({catName})</span>
-                                ) : null}
-                                : {it.quantity} {matUnit}
+          <div className="erp-card overflow-hidden">
+            <div className="p-3.5 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
+              <select
+                aria-label="Filter stock receive queue"
+                value={queueFilter}
+                onChange={(e) => setQueueFilter(e.target.value as QueueStatusFilter)}
+                className="px-3 py-2 text-xs sm:text-sm rounded-[8px] border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white font-medium"
+              >
+                <option value="QUEUE">Active Queue (Pending / Verified / Rejected)</option>
+                <option value="PENDING_VERIFICATION">Pending Verification Only</option>
+                <option value="VERIFIED">Verified (Awaiting Receipt Confirm)</option>
+                <option value="RECEIVED">Received (Completed)</option>
+                <option value="REJECTED">Rejected Only</option>
+                <option value="ALL">All Submitted Purchases</option>
+              </select>
+
+              <TablePaginationBar
+                totalItems={queuePagination.totalItems}
+                startRecord={queuePagination.startRecord}
+                endRecord={queuePagination.endRecord}
+                currentPage={queuePagination.currentPage}
+                totalPages={queuePagination.totalPages}
+                pageSize={queuePagination.pageSize}
+                onPageSizeChange={queuePagination.setPageSize}
+                onPageChange={queuePagination.setCurrentPage}
+              />
+            </div>
+
+            <div className="erp-table-wrap">
+              <table className="erp-table">
+                <thead>
+                  <tr>
+                    <SortableTh
+                      label="GRN #"
+                      sortKey="grn"
+                      sort={queueSort.sort}
+                      onSort={queueSort.toggleSort}
+                    />
+                    <th className="sticky top-0 z-10 bg-slate-50 dark:bg-slate-800/95 border-b border-slate-200 dark:border-slate-700 px-3.5 py-2.5 text-xs font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-300">
+                      Items & Qty / Unit
+                    </th>
+                    <SortableTh
+                      label="Warehouse / Branch"
+                      sortKey="branch"
+                      sort={queueSort.sort}
+                      onSort={queueSort.toggleSort}
+                    />
+                    <SortableTh
+                      label="Supplier"
+                      sortKey="supplier"
+                      sort={queueSort.sort}
+                      onSort={queueSort.toggleSort}
+                    />
+                    <SortableTh
+                      label="Purchase Date"
+                      sortKey="date"
+                      sort={queueSort.sort}
+                      onSort={queueSort.toggleSort}
+                    />
+                    <th className="sticky top-0 z-10 bg-slate-50 dark:bg-slate-800/95 border-b border-slate-200 dark:border-slate-700 px-3.5 py-2.5 text-xs font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-300">
+                      Recorded By
+                    </th>
+                    <SortableTh
+                      label="Status"
+                      sortKey="status"
+                      sort={queueSort.sort}
+                      onSort={queueSort.toggleSort}
+                    />
+                    <th className="sticky top-0 z-10 bg-slate-50 dark:bg-slate-800/95 border-b border-slate-200 dark:border-slate-700 px-3.5 py-2.5 text-xs font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-300 text-right">
+                      Verification Actions
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {queuePagination.paginatedItems.map((pur) => {
+                    const status = pur.status || 'RECEIVED';
+                    const meta = QUEUE_STATUS_META[status] || QUEUE_STATUS_META.RECEIVED;
+                    const qTone =
+                      status === 'PENDING_VERIFICATION'
+                        ? 'warning'
+                        : status === 'VERIFIED'
+                        ? 'primary'
+                        : status === 'RECEIVED'
+                        ? 'success'
+                        : status === 'REJECTED'
+                        ? 'danger'
+                        : 'neutral';
+                    const br = allBranches.find((b) => b.id === pur.branchId);
+                    return (
+                      <tr key={pur.id}>
+                        <td className="font-mono text-xs font-semibold">
+                          <div>{pur.grnNumber}</div>
+                          <div className="text-[11px] font-normal text-slate-500">
+                            {pur.totalAmount.toLocaleString()} {currency}
+                          </div>
+                        </td>
+                        <td className="text-xs">
+                          <div className="space-y-0.5">
+                            {pur.items.slice(0, 3).map((it, i) => {
+                              const prod = products.find((p) => p.id === it.productId);
+                              const catName =
+                                it.categoryName ||
+                                categories.find((c) => c.id === (it.categoryId || prod?.categoryId))
+                                  ?.name;
+                              const matName = it.materialName || prod?.name || it.productId || 'Material';
+                              const matUnit = it.unit || prod?.unit || '';
+                              return (
+                                <div key={i} className="font-mono text-[11px]">
+                                  <span className="font-sans font-semibold">{matName}</span>
+                                  {catName ? (
+                                    <span className="font-sans text-slate-500"> ({catName})</span>
+                                  ) : null}
+                                  : {it.quantity} {matUnit}
+                                </div>
+                              );
+                            })}
+                            {pur.items.length > 3 && (
+                              <div className="text-[11px] text-slate-500">
+                                +{pur.items.length - 3} more item(s)
                               </div>
-                            );
-                          })}
-                          {pur.items.length > 3 && (
-                            <div className="text-[11px] opacity-75">
-                              +{pur.items.length - 3} more item(s)
+                            )}
+                          </div>
+                        </td>
+                        <td className="text-xs">{br?.name || pur.branchId}</td>
+                        <td className="text-xs font-medium">
+                          <div>{pur.supplierName}</div>
+                          {status === 'REJECTED' && pur.rejectionReason && (
+                            <div className="text-[11px] text-red-600 dark:text-red-400">
+                              Reason: {pur.rejectionReason}
                             </div>
                           )}
-                        </div>
-                      </td>
-                      <td className="py-3 px-4 text-xs text-black dark:text-white">
-                        {br?.name || pur.branchId}
-                      </td>
-                      <td className="py-3 px-4 text-xs font-medium text-black dark:text-white">
-                        <div>{pur.supplierName}</div>
-                        {status === 'REJECTED' && pur.rejectionReason && (
-                          <div className="text-[11px] text-red-600 dark:text-red-400">
-                            Reason: {pur.rejectionReason}
-                          </div>
-                        )}
-                      </td>
-                      <td className="py-3 px-4 text-xs font-mono text-black dark:text-white whitespace-nowrap">
-                        {new Date(pur.purchaseDate || pur.createdAt).toLocaleDateString()}
-                      </td>
-                      <td className="py-3 px-4 text-xs text-black dark:text-white">
-                        <div>{pur.createdBy}</div>
-                        {pur.verifiedBy && (
-                          <div className="text-[11px] opacity-80">Verified: {pur.verifiedBy}</div>
-                        )}
-                        {pur.confirmedBy && (
-                          <div className="text-[11px] opacity-80">Confirmed: {pur.confirmedBy}</div>
-                        )}
-                      </td>
-                      <td className="py-3 px-4 text-xs">
-                        <span
-                          className={`inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold border ${meta.cls}`}
-                        >
-                          {meta.label}
-                        </span>
-                      </td>
-                      <td className="py-3 px-4 text-right whitespace-nowrap">
-                        <div className="inline-flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => setInspectingPurchase(pur)}
-                            className="p-1.5 rounded-lg text-black dark:text-white hover:bg-slate-100 dark:hover:bg-slate-800"
-                            title="Inspect receipt items"
-                          >
-                            <Eye className="w-4 h-4" />
-                          </button>
-
-                          {canVerifyOrConfirm && status === 'PENDING_VERIFICATION' && (
+                        </td>
+                        <td className="text-xs font-mono whitespace-nowrap">
+                          {new Date(pur.purchaseDate || pur.createdAt).toLocaleDateString()}
+                        </td>
+                        <td className="text-xs">
+                          <div>{pur.createdBy}</div>
+                          {pur.verifiedBy && (
+                            <div className="text-[11px] text-slate-500">Verified: {pur.verifiedBy}</div>
+                          )}
+                          {pur.confirmedBy && (
+                            <div className="text-[11px] text-slate-500">Confirmed: {pur.confirmedBy}</div>
+                          )}
+                        </td>
+                        <td>
+                          <ErpStatusBadge label={meta.label} tone={qTone} />
+                        </td>
+                        <td className="text-right whitespace-nowrap">
+                          <div className="inline-flex items-center gap-1.5">
                             <button
                               type="button"
-                              disabled={saving}
-                              onClick={() => void handleVerifyPurchase(pur)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold border border-[#0787F5] text-[#0787F5] hover:bg-[#0787F5]/10 disabled:opacity-50"
+                              onClick={() => setInspectingPurchase(pur)}
+                              style={
+                                canVerifyOrConfirm &&
+                                (status === 'PENDING_VERIFICATION' || status === 'VERIFIED')
+                                  ? {backgroundColor: 'var(--brand-btn)'}
+                                  : undefined
+                              }
+                              className={
+                                canVerifyOrConfirm &&
+                                (status === 'PENDING_VERIFICATION' || status === 'VERIFIED')
+                                  ? 'inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[8px] text-xs font-semibold text-white hover:opacity-95'
+                                  : 'inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[8px] text-xs font-semibold border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
+                              }
+                              title="Review items, prices & attachment before verifying or posting stock"
                             >
-                              <ShieldCheck className="w-3.5 h-3.5" />
-                              Verify
+                              <Eye className="w-3.5 h-3.5" />
+                              {canVerifyOrConfirm &&
+                              (status === 'PENDING_VERIFICATION' || status === 'VERIFIED')
+                                ? 'Review & Verify'
+                                : 'Inspect'}
                             </button>
-                          )}
-
-                          {canVerifyOrConfirm &&
-                            (status === 'PENDING_VERIFICATION' || status === 'VERIFIED') && (
-                              <>
-                                <button
-                                  type="button"
-                                  disabled={saving}
-                                  onClick={() => void handleConfirmReceipt(pur)}
-                                  style={{backgroundColor: 'var(--brand-btn)'}}
-                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold text-white hover:opacity-95 disabled:opacity-50"
-                                >
-                                  <PackageCheck className="w-3.5 h-3.5" />
-                                  Confirm Receipt
-                                </button>
-                                <button
-                                  type="button"
-                                  disabled={saving}
-                                  onClick={() => {
-                                    setRejectingPurchase(pur);
-                                    setRejectionReason('');
-                                  }}
-                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold border border-red-300 text-red-600 hover:bg-red-50 dark:border-red-800 dark:text-red-400 dark:hover:bg-red-950/40 disabled:opacity-50"
-                                >
-                                  <XCircle className="w-3.5 h-3.5" />
-                                  Reject
-                                </button>
-                              </>
-                            )}
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
-                {filteredQueuePurchases.length === 0 && (
-                  <tr>
-                    <td colSpan={8} className="py-10 text-center text-xs text-black dark:text-white">
-                      No purchase receipts match the selected queue filter.
-                    </td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+              {filteredQueuePurchases.length === 0 && (
+                <ErpEmptyState
+                  icon={ClipboardCheck}
+                  title="No purchase receipts match the selected queue filter"
+                  description="Switch queue filters to view historical completed receipts."
+                />
+              )}
+            </div>
           </div>
         </div>
       )}
 
       {/* TAB 3: BATCHES & EXPIRY */}
       {tab === 'batches' && (
-        <>
-          <TablePaginationBar
-            totalItems={batchesPagination.totalItems}
-            startRecord={batchesPagination.startRecord}
-            endRecord={batchesPagination.endRecord}
-            currentPage={batchesPagination.currentPage}
-            totalPages={batchesPagination.totalPages}
-            pageSize={batchesPagination.pageSize}
-            onPageSizeChange={batchesPagination.setPageSize}
-            onPageChange={batchesPagination.setCurrentPage}
-          />
-          <div className="rounded-2xl border border-[var(--brand-primary)] bg-white dark:bg-slate-900 overflow-x-auto">
-            <table className="w-full text-left border-collapse">
+        <div className="erp-card overflow-hidden">
+          <div className="p-3.5 border-b border-slate-200 dark:border-slate-800">
+            <TablePaginationBar
+              totalItems={batchesPagination.totalItems}
+              startRecord={batchesPagination.startRecord}
+              endRecord={batchesPagination.endRecord}
+              currentPage={batchesPagination.currentPage}
+              totalPages={batchesPagination.totalPages}
+              pageSize={batchesPagination.pageSize}
+              onPageSizeChange={batchesPagination.setPageSize}
+              onPageChange={batchesPagination.setCurrentPage}
+            />
+          </div>
+          <div className="erp-table-wrap">
+            <table className="erp-table">
               <thead>
-                <tr className="border-b border-[var(--brand-primary)]/30 text-xs font-semibold text-black dark:text-white">
-                  <th className="py-3.5 px-4">Batch #</th>
-                  <th className="py-3.5 px-4">Raw Material</th>
-                  <th className="py-3.5 px-4">Category</th>
-                  <th className="py-3.5 px-4">Branch</th>
-                  <th className="py-3.5 px-4 text-right">Qty</th>
-                  <th className="py-3.5 px-4">Received</th>
-                  <th className="py-3.5 px-4">Expiry Date</th>
+                <tr>
+                  <SortableTh
+                    label="Batch #"
+                    sortKey="batch"
+                    sort={batchesSort.sort}
+                    onSort={batchesSort.toggleSort}
+                  />
+                  <SortableTh
+                    label="Raw Material"
+                    sortKey="material"
+                    sort={batchesSort.sort}
+                    onSort={batchesSort.toggleSort}
+                  />
+                  <SortableTh
+                    label="Category"
+                    sortKey="category"
+                    sort={batchesSort.sort}
+                    onSort={batchesSort.toggleSort}
+                  />
+                  <SortableTh
+                    label="Branch"
+                    sortKey="branch"
+                    sort={batchesSort.sort}
+                    onSort={batchesSort.toggleSort}
+                  />
+                  <SortableTh
+                    label="Qty"
+                    sortKey="qty"
+                    sort={batchesSort.sort}
+                    onSort={batchesSort.toggleSort}
+                    align="right"
+                  />
+                  <SortableTh
+                    label="Received"
+                    sortKey="received"
+                    sort={batchesSort.sort}
+                    onSort={batchesSort.toggleSort}
+                  />
+                  <SortableTh
+                    label="Expiry Date"
+                    sortKey="expiry"
+                    sort={batchesSort.sort}
+                    onSort={batchesSort.toggleSort}
+                  />
                 </tr>
               </thead>
-              <tbody className="divide-y divide-[var(--brand-primary)]/20 text-sm">
+              <tbody>
                 {batchesPagination.paginatedItems.map((b) => {
                   const prod = rawMaterialById.get(b.productId);
                   const br = allBranches.find((x) => x.id === b.branchId);
@@ -1129,217 +2243,303 @@ export const InventoryPage: React.FC = () => {
                     ? Math.ceil((new Date(b.expiryDate).getTime() - Date.now()) / 86400000)
                     : null;
                   return (
-                    <tr key={b.id} className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40">
-                      <td className="py-3 px-4 font-mono text-xs font-semibold text-black dark:text-white">
-                        {b.batchNumber}
-                      </td>
-                      <td className="py-3 px-4 text-xs font-medium text-black dark:text-white">
-                        {prod?.name || b.productId}
-                      </td>
-                      <td className="py-3 px-4 text-xs text-black dark:text-white">
-                        {getCategoryName(prod?.categoryId)}
-                      </td>
-                      <td className="py-3 px-4 text-xs text-black dark:text-white">
-                        {br?.name || b.branchId}
-                      </td>
-                      <td className="py-3 px-4 text-right font-mono tabular-nums text-xs text-black dark:text-white">
+                    <tr key={b.id}>
+                      <td className="font-mono text-xs font-semibold">{b.batchNumber}</td>
+                      <td className="text-xs font-semibold">{prod?.name || b.productId}</td>
+                      <td className="text-xs">{getCategoryName(prod?.categoryId)}</td>
+                      <td className="text-xs">{br?.name || b.branchId}</td>
+                      <td className="text-right font-mono tabular-nums text-xs">
                         {b.quantity} {prod?.unit}
                       </td>
-                      <td className="py-3 px-4 text-xs font-mono text-black dark:text-white">
+                      <td className="text-xs font-mono">
                         {new Date(b.receivedAt).toLocaleDateString()}
                       </td>
-                      <td className="py-3 px-4 text-xs font-mono">
+                      <td className="text-xs font-mono">
                         {b.expiryDate ? (
-                          <span
-                            className={
+                          <ErpStatusBadge
+                            label={`${b.expiryDate} (${daysLeft !== null && daysLeft <= 0 ? 'Expired' : `${daysLeft}d left`})`}
+                            tone={
                               daysLeft !== null && daysLeft <= 0
-                                ? 'text-red-600 font-semibold'
+                                ? 'danger'
                                 : daysLeft !== null && daysLeft <= nearExpiryDays
-                                ? 'text-amber-600 font-semibold'
-                                : 'text-black dark:text-white'
+                                ? 'warning'
+                                : 'success'
                             }
-                          >
-                            {b.expiryDate} (
-                            {daysLeft !== null && daysLeft <= 0 ? 'Expired' : `${daysLeft}d left`})
-                          </span>
+                          />
                         ) : (
-                          <span className="text-black dark:text-white">Non-expiring</span>
+                          <span className="text-slate-400">Non-expiring</span>
                         )}
                       </td>
                     </tr>
                   );
                 })}
-                {filteredBatches.length === 0 && (
-                  <tr>
-                    <td colSpan={7} className="py-10 text-center text-xs text-black dark:text-white">
-                      No raw material batches recorded for this branch.
-                    </td>
-                  </tr>
-                )}
               </tbody>
             </table>
+            {filteredBatches.length === 0 && (
+              <ErpEmptyState
+                icon={Layers}
+                title="No raw material batches recorded"
+                description="Received lots and shelf-life dates appear here."
+              />
+            )}
           </div>
-        </>
+        </div>
       )}
 
       {/* TAB 4: STOCK MOVEMENT HISTORY */}
       {tab === 'movements' && (
-        <>
-          <TablePaginationBar
-            totalItems={movementsPagination.totalItems}
-            startRecord={movementsPagination.startRecord}
-            endRecord={movementsPagination.endRecord}
-            currentPage={movementsPagination.currentPage}
-            totalPages={movementsPagination.totalPages}
-            pageSize={movementsPagination.pageSize}
-            onPageSizeChange={movementsPagination.setPageSize}
-            onPageChange={movementsPagination.setCurrentPage}
-          />
-          <div className="rounded-2xl border border-[var(--brand-primary)] bg-white dark:bg-slate-900 overflow-x-auto">
-            <table className="w-full text-left border-collapse">
+        <div className="erp-card overflow-hidden">
+          <div className="p-3.5 border-b border-slate-200 dark:border-slate-800">
+            <TablePaginationBar
+              totalItems={movementsPagination.totalItems}
+              startRecord={movementsPagination.startRecord}
+              endRecord={movementsPagination.endRecord}
+              currentPage={movementsPagination.currentPage}
+              totalPages={movementsPagination.totalPages}
+              pageSize={movementsPagination.pageSize}
+              onPageSizeChange={movementsPagination.setPageSize}
+              onPageChange={movementsPagination.setCurrentPage}
+            />
+          </div>
+          <div className="erp-table-wrap">
+            <table className="erp-table">
               <thead>
-                <tr className="border-b border-[var(--brand-primary)]/30 text-xs font-semibold text-black dark:text-white">
-                  <th className="py-3.5 px-4">Timestamp</th>
-                  <th className="py-3.5 px-4">Type</th>
-                  <th className="py-3.5 px-4">Raw Material</th>
-                  <th className="py-3.5 px-4">Category</th>
-                  <th className="py-3.5 px-4">Branch</th>
-                  <th className="py-3.5 px-4 text-right">Delta</th>
-                  <th className="py-3.5 px-4 text-right">Balance</th>
-                  <th className="py-3.5 px-4">Reference / Reason</th>
-                  <th className="py-3.5 px-4">Actor</th>
+                <tr>
+                  <SortableTh
+                    label="Timestamp"
+                    sortKey="date"
+                    sort={movementsSort.sort}
+                    onSort={movementsSort.toggleSort}
+                  />
+                  <SortableTh
+                    label="Type"
+                    sortKey="type"
+                    sort={movementsSort.sort}
+                    onSort={movementsSort.toggleSort}
+                  />
+                  <SortableTh
+                    label="Raw Material"
+                    sortKey="material"
+                    sort={movementsSort.sort}
+                    onSort={movementsSort.toggleSort}
+                  />
+                  <SortableTh
+                    label="Category"
+                    sortKey="category"
+                    sort={movementsSort.sort}
+                    onSort={movementsSort.toggleSort}
+                  />
+                  <SortableTh
+                    label="Branch"
+                    sortKey="branch"
+                    sort={movementsSort.sort}
+                    onSort={movementsSort.toggleSort}
+                  />
+                  <SortableTh
+                    label="Delta"
+                    sortKey="delta"
+                    sort={movementsSort.sort}
+                    onSort={movementsSort.toggleSort}
+                    align="right"
+                  />
+                  <SortableTh
+                    label="Balance"
+                    sortKey="balance"
+                    sort={movementsSort.sort}
+                    onSort={movementsSort.toggleSort}
+                    align="right"
+                  />
+                  <th className="sticky top-0 z-10 bg-slate-50 dark:bg-slate-800/95 border-b border-slate-200 dark:border-slate-700 px-3.5 py-2.5 text-xs font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-300">
+                    Reference / Reason
+                  </th>
+                  <SortableTh
+                    label="Actor"
+                    sortKey="actor"
+                    sort={movementsSort.sort}
+                    onSort={movementsSort.toggleSort}
+                  />
                 </tr>
               </thead>
-              <tbody className="divide-y divide-[var(--brand-primary)]/20 text-sm">
+              <tbody>
                 {movementsPagination.paginatedItems.map((m) => {
                   const prod = rawMaterialById.get(m.productId);
                   const br = allBranches.find((b) => b.id === m.branchId);
                   return (
-                    <tr key={m.id} className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40">
-                      <td className="py-3 px-4 text-xs font-mono text-black dark:text-white whitespace-nowrap">
+                    <tr key={m.id}>
+                      <td className="text-xs font-mono whitespace-nowrap">
                         {new Date(m.createdAt).toLocaleString()}
                       </td>
-                      <td className="py-3 px-4 text-xs font-semibold text-black dark:text-white">
-                        {m.type}
+                      <td>
+                        <ErpStatusBadge
+                          label={m.type}
+                          tone={m.quantity >= 0 ? 'success' : 'warning'}
+                        />
                       </td>
-                      <td className="py-3 px-4 text-xs font-medium text-black dark:text-white">
-                        {prod?.name || m.productId}
-                      </td>
-                      <td className="py-3 px-4 text-xs text-black dark:text-white">
-                        {getCategoryName(prod?.categoryId)}
-                      </td>
-                      <td className="py-3 px-4 text-xs text-black dark:text-white">
-                        {br?.code || m.branchId}
-                      </td>
+                      <td className="text-xs font-semibold">{prod?.name || m.productId}</td>
+                      <td className="text-xs">{getCategoryName(prod?.categoryId)}</td>
+                      <td className="text-xs font-mono">{br?.code || m.branchId}</td>
                       <td
-                        className={`py-3 px-4 text-right font-mono tabular-nums text-xs font-bold ${
-                          m.quantity >= 0 ? 'text-emerald-600' : 'text-red-600'
+                        className={`text-right font-mono tabular-nums text-xs font-bold ${
+                          m.quantity >= 0 ? 'text-[#10B981]' : 'text-[#EF4444]'
                         }`}
                       >
                         {m.quantity > 0 ? `+${m.quantity}` : m.quantity} {prod?.unit}
                       </td>
-                      <td className="py-3 px-4 text-right font-mono tabular-nums text-xs text-black dark:text-white">
+                      <td className="text-right font-mono tabular-nums text-xs">
                         {m.balanceAfter}
                       </td>
-                      <td className="py-3 px-4 text-xs text-black dark:text-white">
-                        <span className="font-mono">{m.reference}</span> · {m.reason}
+                      <td className="text-xs">
+                        <span className="font-mono font-medium">{m.reference}</span> · {m.reason}
                       </td>
-                      <td className="py-3 px-4 text-xs text-black dark:text-white">{m.actorName}</td>
+                      <td className="text-xs">{m.actorName}</td>
                     </tr>
                   );
                 })}
-                {filteredMovements.length === 0 && (
-                  <tr>
-                    <td colSpan={9} className="py-10 text-center text-xs text-black dark:text-white">
-                      No raw material movements match the selected filter.
-                    </td>
-                  </tr>
-                )}
               </tbody>
             </table>
+            {filteredMovements.length === 0 && (
+              <ErpEmptyState
+                icon={History}
+                title="No raw material movements match the filter"
+                description="Warehouse receipts, stock outs, and transfers appear here."
+              />
+            )}
           </div>
-        </>
+        </div>
       )}
 
       {/* TAB 5: TRANSFERS */}
       {tab === 'transfers' && (
-        <>
-          <TablePaginationBar
-            totalItems={transfersPagination.totalItems}
-            startRecord={transfersPagination.startRecord}
-            endRecord={transfersPagination.endRecord}
-            currentPage={transfersPagination.currentPage}
-            totalPages={transfersPagination.totalPages}
-            pageSize={transfersPagination.pageSize}
-            onPageSizeChange={transfersPagination.setPageSize}
-            onPageChange={transfersPagination.setCurrentPage}
-          />
-          <div className="rounded-2xl border border-[var(--brand-primary)] bg-white dark:bg-slate-900 overflow-x-auto">
-            <table className="w-full text-left border-collapse">
+        <div className="erp-card overflow-hidden">
+          <div className="p-3.5 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              {can('inventory', 'update') && (
+                <button
+                  type="button"
+                  onClick={openTransfer}
+                  style={{backgroundColor: 'var(--brand-btn)'}}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-[8px] text-xs font-semibold text-white hover:opacity-95"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  New Stock Transfer
+                </button>
+              )}
+            </div>
+            <TablePaginationBar
+              totalItems={transfersPagination.totalItems}
+              startRecord={transfersPagination.startRecord}
+              endRecord={transfersPagination.endRecord}
+              currentPage={transfersPagination.currentPage}
+              totalPages={transfersPagination.totalPages}
+              pageSize={transfersPagination.pageSize}
+              onPageSizeChange={transfersPagination.setPageSize}
+              onPageChange={transfersPagination.setCurrentPage}
+            />
+          </div>
+          <div className="erp-table-wrap">
+            <table className="erp-table">
               <thead>
-                <tr className="border-b border-[var(--brand-primary)]/30 text-xs font-semibold text-black dark:text-white">
-                  <th className="py-3.5 px-4">Transfer Code</th>
-                  <th className="py-3.5 px-4">Raw Material</th>
-                  <th className="py-3.5 px-4">Category</th>
-                  <th className="py-3.5 px-4">From Branch</th>
-                  <th className="py-3.5 px-4">To Branch</th>
-                  <th className="py-3.5 px-4 text-right">Quantity</th>
-                  <th className="py-3.5 px-4">Notes</th>
-                  <th className="py-3.5 px-4">Date</th>
+                <tr>
+                  <SortableTh
+                    label="Transfer Code"
+                    sortKey="code"
+                    sort={transfersSort.sort}
+                    onSort={transfersSort.toggleSort}
+                  />
+                  <SortableTh
+                    label="Raw Material"
+                    sortKey="material"
+                    sort={transfersSort.sort}
+                    onSort={transfersSort.toggleSort}
+                  />
+                  <th className="sticky top-0 z-10 bg-slate-50 dark:bg-slate-800/95 border-b border-slate-200 dark:border-slate-700 px-3.5 py-2.5 text-xs font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-300">
+                    Category
+                  </th>
+                  <SortableTh
+                    label="From Branch"
+                    sortKey="from"
+                    sort={transfersSort.sort}
+                    onSort={transfersSort.toggleSort}
+                  />
+                  <SortableTh
+                    label="To Branch"
+                    sortKey="to"
+                    sort={transfersSort.sort}
+                    onSort={transfersSort.toggleSort}
+                  />
+                  <SortableTh
+                    label="Quantity"
+                    sortKey="qty"
+                    sort={transfersSort.sort}
+                    onSort={transfersSort.toggleSort}
+                    align="right"
+                  />
+                  <th className="sticky top-0 z-10 bg-slate-50 dark:bg-slate-800/95 border-b border-slate-200 dark:border-slate-700 px-3.5 py-2.5 text-xs font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-300">
+                    Notes
+                  </th>
+                  <SortableTh
+                    label="Date"
+                    sortKey="date"
+                    sort={transfersSort.sort}
+                    onSort={transfersSort.toggleSort}
+                  />
                 </tr>
               </thead>
-              <tbody className="divide-y divide-[var(--brand-primary)]/20 text-sm">
+              <tbody>
                 {transfersPagination.paginatedItems.map((t) => {
                   const prod = rawMaterialById.get(t.productId);
                   const fromB = allBranches.find((b) => b.id === t.fromBranchId);
                   const toB = allBranches.find((b) => b.id === t.toBranchId);
                   return (
-                    <tr key={t.id} className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40">
-                      <td className="py-3 px-4 font-mono text-xs font-semibold text-black dark:text-white">
+                    <tr key={t.id}>
+                      <td className="font-mono text-xs font-semibold text-[#2563EB] dark:text-blue-400">
                         {t.transferCode}
                       </td>
-                      <td className="py-3 px-4 text-xs font-medium text-black dark:text-white">
-                        {prod?.name || t.productId}
-                      </td>
-                      <td className="py-3 px-4 text-xs text-black dark:text-white">
-                        {getCategoryName(prod?.categoryId)}
-                      </td>
-                      <td className="py-3 px-4 text-xs text-black dark:text-white">
-                        {fromB?.name || t.fromBranchId}
-                      </td>
-                      <td className="py-3 px-4 text-xs text-black dark:text-white">
-                        {toB?.name || t.toBranchId}
-                      </td>
-                      <td className="py-3 px-4 text-right font-mono tabular-nums text-xs font-bold text-black dark:text-white">
+                      <td className="text-xs font-semibold">{prod?.name || t.productId}</td>
+                      <td className="text-xs">{getCategoryName(prod?.categoryId)}</td>
+                      <td className="text-xs">{fromB?.name || t.fromBranchId}</td>
+                      <td className="text-xs">{toB?.name || t.toBranchId}</td>
+                      <td className="text-right font-mono tabular-nums text-xs font-bold">
                         {t.quantity} {prod?.unit}
                       </td>
-                      <td className="py-3 px-4 text-xs text-black dark:text-white">
-                        {t.notes || '—'}
-                      </td>
-                      <td className="py-3 px-4 text-xs font-mono text-black dark:text-white">
+                      <td className="text-xs">{t.notes || '—'}</td>
+                      <td className="text-xs font-mono">
                         {new Date(t.createdAt).toLocaleDateString()}
                       </td>
                     </tr>
                   );
                 })}
-                {filteredTransfers.length === 0 && (
-                  <tr>
-                    <td colSpan={8} className="py-10 text-center text-xs text-black dark:text-white">
-                      No branch transfers found for this filter.
-                    </td>
-                  </tr>
-                )}
               </tbody>
             </table>
+            {filteredTransfers.length === 0 && (
+              <ErpEmptyState
+                icon={ArrowLeftRight}
+                title="No branch transfers found"
+                description="Click New Stock Transfer to move raw materials between stores."
+              />
+            )}
           </div>
-        </>
+        </div>
+      )}
+
+      {/* TAB 7: INVENTORY ANALYTICS */}
+      {tab === 'analytics' && (
+        <InventoryAnalyticsSection
+          movements={movements}
+          rawMaterials={scopedRawMaterials}
+          rawMaterialById={rawMaterialById}
+          matchesBranchScope={matchesBranchScope}
+          getScopedProductQty={getScopedProductQty}
+          totalCostVal={totalCostVal}
+          currency={currency}
+        />
       )}
 
       {/* TAB 6: STOCK HEALTH REPORTS */}
       {tab === 'health' && (
         <div className="space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap gap-1 p-1 rounded-xl border border-[var(--brand-primary)] bg-white dark:bg-slate-900 w-fit">
+          <div className="erp-card p-3.5 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap gap-1.5">
               {[
                 {id: 'low', label: `Low Stock (${healthLists.low.length})`},
                 {id: 'dead', label: `Dead Stock (${healthLists.dead.length})`},
@@ -1356,8 +2556,10 @@ export const InventoryPage: React.FC = () => {
                       ? {backgroundColor: 'var(--brand-primary)', color: '#ffffff'}
                       : undefined
                   }
-                  className={`px-3 py-1.5 text-xs font-medium rounded-lg ${
-                    healthTab === s.id ? 'shadow-xs' : 'text-black dark:text-white'
+                  className={`px-3 py-1.5 text-xs font-semibold rounded-[8px] ${
+                    healthTab === s.id
+                      ? 'shadow-2xs'
+                      : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
                   }`}
                 >
                   {s.label}
@@ -1390,86 +2592,173 @@ export const InventoryPage: React.FC = () => {
             )}
           </div>
 
-          <div className="rounded-2xl border border-[var(--brand-primary)] bg-white dark:bg-slate-900 overflow-x-auto">
-            {healthTab === 'expired' ? (
-              <table className="w-full text-left border-collapse">
-                <thead>
-                  <tr className="border-b border-[var(--brand-primary)]/30 text-xs font-semibold text-black dark:text-white">
-                    <th className="py-3 px-4">Batch</th>
-                    <th className="py-3 px-4">Raw Material</th>
-                    <th className="py-3 px-4">Category</th>
-                    <th className="py-3 px-4">Branch</th>
-                    <th className="py-3 px-4 text-right">Qty</th>
-                    <th className="py-3 px-4">Expiry Date</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[var(--brand-primary)]/20 text-sm text-black dark:text-white">
-                  {healthExpiredPagination.paginatedItems.map((b) => {
-                    const p = rawMaterialById.get(b.productId);
-                    const br = allBranches.find((x) => x.id === b.branchId);
-                    return (
-                      <tr key={b.id}>
-                        <td className="py-3 px-4 font-mono text-xs">{b.batchNumber}</td>
-                        <td className="py-3 px-4 text-xs font-semibold">{p?.name}</td>
-                        <td className="py-3 px-4 text-xs">{getCategoryName(p?.categoryId)}</td>
-                        <td className="py-3 px-4 text-xs">{br?.name || b.branchId}</td>
-                        <td className="py-3 px-4 text-right font-mono tabular-nums text-xs">
-                          {b.quantity} {p?.unit}
-                        </td>
-                        <td className="py-3 px-4 font-mono text-xs text-amber-600 font-semibold">
-                          {b.expiryDate}
+          <div className="erp-card overflow-hidden">
+            <div className="erp-table-wrap">
+              {healthTab === 'expired' ? (
+                <table className="erp-table">
+                  <thead>
+                    <tr>
+                      <SortableTh
+                        label="Batch"
+                        sortKey="batch"
+                        sort={healthExpSort.sort}
+                        onSort={healthExpSort.toggleSort}
+                      />
+                      <SortableTh
+                        label="Raw Material"
+                        sortKey="material"
+                        sort={healthExpSort.sort}
+                        onSort={healthExpSort.toggleSort}
+                      />
+                      <th className="sticky top-0 z-10 bg-slate-50 dark:bg-slate-800/95 border-b border-slate-200 dark:border-slate-700 px-3.5 py-2.5 text-xs font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-300">
+                        Category
+                      </th>
+                      <SortableTh
+                        label="Branch"
+                        sortKey="branch"
+                        sort={healthExpSort.sort}
+                        onSort={healthExpSort.toggleSort}
+                      />
+                      <SortableTh
+                        label="Qty"
+                        sortKey="qty"
+                        sort={healthExpSort.sort}
+                        onSort={healthExpSort.toggleSort}
+                        align="right"
+                      />
+                      <SortableTh
+                        label="Expiry Date"
+                        sortKey="expiry"
+                        sort={healthExpSort.sort}
+                        onSort={healthExpSort.toggleSort}
+                      />
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {healthExpiredPagination.paginatedItems.map((b) => {
+                      const p = rawMaterialById.get(b.productId);
+                      const br = allBranches.find((x) => x.id === b.branchId);
+                      const isExpired = b.expiryDate && new Date(b.expiryDate).getTime() <= Date.now();
+                      return (
+                        <tr key={b.id}>
+                          <td className="font-mono text-xs">{b.batchNumber}</td>
+                          <td className="text-xs font-semibold">{p?.name}</td>
+                          <td className="text-xs">{getCategoryName(p?.categoryId)}</td>
+                          <td className="text-xs">{br?.name || b.branchId}</td>
+                          <td className="text-right font-mono tabular-nums text-xs">
+                            {b.quantity} {p?.unit}
+                          </td>
+                          <td>
+                            <ErpStatusBadge
+                              label={b.expiryDate || '—'}
+                              tone={isExpired ? 'danger' : 'warning'}
+                            />
+                          </td>
+                        </tr>
+                      );
+                    })}
+                    {activeHealthExpired.length === 0 && (
+                      <tr>
+                        <td colSpan={6} className="py-10 text-center text-xs text-slate-500">
+                          No expiring or expired raw material batches in this branch scope.
                         </td>
                       </tr>
-                    );
-                  })}
-                  {activeHealthExpired.length === 0 && (
+                    )}
+                  </tbody>
+                </table>
+              ) : (
+                <table className="erp-table">
+                  <thead>
                     <tr>
-                      <td colSpan={6} className="py-10 text-center text-xs">
-                        No expiring or expired raw material batches in this branch scope.
-                      </td>
+                      <SortableTh
+                        label="Raw Material"
+                        sortKey="name"
+                        sort={healthProdSort.sort}
+                        onSort={healthProdSort.toggleSort}
+                      />
+                      <SortableTh
+                        label="Category"
+                        sortKey="category"
+                        sort={healthProdSort.sort}
+                        onSort={healthProdSort.toggleSort}
+                      />
+                      <SortableTh
+                        label="SKU"
+                        sortKey="sku"
+                        sort={healthProdSort.sort}
+                        onSort={healthProdSort.toggleSort}
+                      />
+                      <SortableTh
+                        label="Branch Stock Qty"
+                        sortKey="qty"
+                        sort={healthProdSort.sort}
+                        onSort={healthProdSort.toggleSort}
+                        align="right"
+                      />
+                      <SortableTh
+                        label="Reorder Level"
+                        sortKey="reorder"
+                        sort={healthProdSort.sort}
+                        onSort={healthProdSort.toggleSort}
+                        align="right"
+                      />
+                      <SortableTh
+                        label="Used / Outflow Qty"
+                        sortKey="used"
+                        sort={healthProdSort.sort}
+                        onSort={healthProdSort.toggleSort}
+                        align="right"
+                      />
+                      {healthTab === 'low' && canCreatePurchaseRequest && (
+                        <th className="sticky top-0 z-10 bg-slate-50 dark:bg-slate-800/95 border-b border-slate-200 dark:border-slate-700 px-3.5 py-2.5 text-xs font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-300 text-right">
+                          Action
+                        </th>
+                      )}
                     </tr>
-                  )}
-                </tbody>
-              </table>
-            ) : (
-              <table className="w-full text-left border-collapse">
-                <thead>
-                  <tr className="border-b border-[var(--brand-primary)]/30 text-xs font-semibold text-black dark:text-white">
-                    <th className="py-3 px-4">Raw Material</th>
-                    <th className="py-3 px-4">Category</th>
-                    <th className="py-3 px-4">SKU</th>
-                    <th className="py-3 px-4 text-right">Branch Stock Qty</th>
-                    <th className="py-3 px-4 text-right">Reorder Level</th>
-                    <th className="py-3 px-4 text-right">Used / Outflow Qty</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[var(--brand-primary)]/20 text-sm text-black dark:text-white">
-                  {healthProductPagination.paginatedItems.map((p) => (
-                    <tr key={p.id}>
-                      <td className="py-3 px-4 text-xs font-semibold">{p.name}</td>
-                      <td className="py-3 px-4 text-xs">{getCategoryName(p.categoryId)}</td>
-                      <td className="py-3 px-4 font-mono text-xs">{p.sku}</td>
-                      <td className="py-3 px-4 text-right font-mono tabular-nums text-xs font-bold">
-                        {getScopedProductQty(p)} {p.unit}
-                      </td>
-                      <td className="py-3 px-4 text-right font-mono tabular-nums text-xs">
-                        {p.reorderLevel}
-                      </td>
-                      <td className="py-3 px-4 text-right font-mono tabular-nums text-xs">
-                        {healthLists.consumedCounts.get(p.id) || 0} {p.unit}
-                      </td>
-                    </tr>
-                  ))}
-                  {activeHealthProducts.length === 0 && (
-                    <tr>
-                      <td colSpan={6} className="py-10 text-center text-xs">
-                        No raw materials match this stock health category.
-                      </td>
-                    </tr>
-                  )}
-                </tbody>
-              </table>
-            )}
+                  </thead>
+                  <tbody>
+                    {healthProductPagination.paginatedItems.map((p) => (
+                      <tr key={p.id}>
+                        <td className="text-xs font-semibold">{p.name}</td>
+                        <td className="text-xs">{getCategoryName(p.categoryId)}</td>
+                        <td className="font-mono text-xs">{p.sku}</td>
+                        <td className="text-right font-mono tabular-nums text-xs font-bold">
+                          {getScopedProductQty(p)} {p.unit}
+                        </td>
+                        <td className="text-right font-mono tabular-nums text-xs">
+                          {p.reorderLevel}
+                        </td>
+                        <td className="text-right font-mono tabular-nums text-xs">
+                          {healthLists.consumedCounts.get(p.id) || 0} {p.unit}
+                        </td>
+                        {healthTab === 'low' && canCreatePurchaseRequest && (
+                          <td className="text-right whitespace-nowrap">
+                            <button
+                              type="button"
+                              onClick={() => openCreatePurchaseRequest(p.id)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[8px] text-xs font-semibold border border-[var(--brand-primary)] text-[var(--brand-primary)] hover:bg-blue-50 dark:hover:bg-blue-950/40"
+                            >
+                              <ClipboardPlus className="w-3.5 h-3.5" />
+                              Request Purchase
+                            </button>
+                          </td>
+                        )}
+                      </tr>
+                    ))}
+                    {activeHealthProducts.length === 0 && (
+                      <tr>
+                        <td
+                          colSpan={healthTab === 'low' && canCreatePurchaseRequest ? 7 : 6}
+                          className="py-10 text-center text-xs text-slate-500"
+                        >
+                          No raw materials match this stock health category.
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              )}
+            </div>
           </div>
         </div>
       )}
@@ -1511,6 +2800,17 @@ export const InventoryPage: React.FC = () => {
                   <p>
                     Status: <strong>{QUEUE_STATUS_META[status].label}</strong>
                   </p>
+                  {inspectingPurchase.purchaseRequestCode && (
+                    <p>
+                      Reference PRO/RFQ:{' '}
+                      <strong className="font-mono text-[#2563EB] dark:text-sky-400">
+                        {inspectingPurchase.purchaseRequestCode}
+                      </strong>
+                      {inspectingPurchase.purchaseRequestOrderedBy
+                        ? ` (Ordered by ${inspectingPurchase.purchaseRequestOrderedBy})`
+                        : ''}
+                    </p>
+                  )}
                   {inspectingPurchase.verifiedBy && (
                     <p>Verified By: {inspectingPurchase.verifiedBy}</p>
                   )}
@@ -1570,6 +2870,52 @@ export const InventoryPage: React.FC = () => {
                 </table>
               </div>
 
+              {(inspectingPurchase.attachmentName || inspectingPurchase.attachmentDataUrl) && (
+                <div className="rounded-xl border border-[var(--brand-primary)]/40 bg-slate-50 dark:bg-slate-800/50 p-3 flex flex-wrap items-center justify-between gap-2 text-xs text-black dark:text-white">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Paperclip className="w-4 h-4 shrink-0 text-[var(--brand-primary)]" />
+                    <span className="truncate">
+                      Attached Document:{' '}
+                      <strong>{inspectingPurchase.attachmentName || 'Document'}</strong>
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setViewingAttachment({
+                          name:
+                            inspectingPurchase.attachmentName ||
+                            `${inspectingPurchase.grnNumber}-attachment`,
+                          dataUrl: inspectingPurchase.attachmentDataUrl,
+                        })
+                      }
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[var(--brand-primary)] text-xs font-semibold text-[var(--brand-primary)] hover:bg-[var(--brand-primary-soft)]"
+                    >
+                      <Eye className="w-3.5 h-3.5" />
+                      View
+                    </button>
+                    {inspectingPurchase.attachmentDataUrl && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          downloadAttachment(
+                            inspectingPurchase.attachmentName ||
+                              `${inspectingPurchase.grnNumber}-attachment`,
+                            inspectingPurchase.attachmentDataUrl
+                          )
+                        }
+                        style={{backgroundColor: 'var(--brand-btn)'}}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold text-white hover:opacity-95"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        Download
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+
               <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
                 <p className="text-sm font-bold font-mono text-black dark:text-white">
                   Total: {inspectingPurchase.totalAmount.toLocaleString()} {currency}
@@ -1593,7 +2939,7 @@ export const InventoryPage: React.FC = () => {
                           type="button"
                           disabled={saving}
                           onClick={() => void handleVerifyPurchase(inspectingPurchase)}
-                          className="px-3 py-2 text-xs font-semibold rounded-xl border border-[#0787F5] text-[#0787F5]"
+                          className="px-3 py-2 text-xs font-semibold rounded-xl border border-[#2563EB] text-[#2563EB]"
                         >
                           Verify Details
                         </button>
@@ -2063,6 +3409,938 @@ export const InventoryPage: React.FC = () => {
           </div>
         </form>
       </Modal>
+
+      {/* Create Multi-Item Purchase Request Modal (Existing + New Raw Material + Optional Document) */}
+      <Modal
+        open={prModalOpen}
+        onClose={() => setPrModalOpen(false)}
+        title="Create Purchase Request (PRO / RFQ)"
+        subtitle="Request one or more existing or new raw materials with optional supporting documentation for Purchasing Officer review."
+        size="lg"
+      >
+        <form onSubmit={handleCreatePurchaseRequest} className="space-y-4">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div>
+              <label className="block text-xs font-semibold text-black dark:text-white mb-1">
+                Target Branch *
+              </label>
+              <select
+                required
+                value={prBranchId}
+                onChange={(e) => setPrBranchId(e.target.value)}
+                className="w-full px-3 py-2 text-sm rounded-xl border border-[var(--brand-primary)] bg-white dark:bg-slate-800 text-black dark:text-white"
+              >
+                {allowedBranches.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-black dark:text-white mb-1">
+                Optional Delivery End Date
+              </label>
+              <input
+                type="date"
+                value={prDeliveryEndDate}
+                onChange={(e) => setPrDeliveryEndDate(e.target.value)}
+                className="w-full px-3 py-2 text-sm rounded-xl border border-[var(--brand-primary)] bg-white dark:bg-slate-800 text-black dark:text-white"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-black dark:text-white mb-1">
+                Request Date &amp; Time
+              </label>
+              <input
+                type="text"
+                readOnly
+                value={new Date().toLocaleString()}
+                className="w-full px-3 py-2 text-xs font-mono rounded-xl border border-[var(--brand-primary)]/40 bg-slate-50 dark:bg-slate-800/60 text-black dark:text-white"
+              />
+            </div>
+          </div>
+
+          {/* Requested Material Lines */}
+          <div className="space-y-2.5">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-semibold text-black dark:text-white">
+                Requested Raw Materials ({prItems.length})
+              </span>
+              <button
+                type="button"
+                onClick={() =>
+                  setPrItems((prev) => [buildBlankPrLine(prBranchId), ...prev])
+                }
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold border border-[var(--brand-primary)] text-[var(--brand-primary)] hover:bg-[var(--brand-primary-soft)]"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                Add Material Line
+              </button>
+            </div>
+
+            <div className="space-y-3 max-h-[42vh] overflow-y-auto pr-1">
+              {prItems.map((line, idx) => {
+                const selectedProd =
+                  line.mode === 'EXISTING' ? rawMaterialById.get(line.productId) : undefined;
+                return (
+                  <div
+                    key={idx}
+                    className="rounded-xl border border-[var(--brand-primary)]/40 bg-slate-50/70 dark:bg-slate-800/40 p-3 space-y-2.5"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <span className="text-xs font-bold font-mono text-[var(--brand-primary)]">
+                          Item #{prItems.length - idx}
+                        </span>
+                        <div className="inline-flex rounded-lg border border-[var(--brand-primary)]/40 bg-white dark:bg-slate-900 p-0.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const firstProd = rawMaterials[0];
+                              updatePrLine(idx, {
+                                mode: 'EXISTING',
+                                productId: firstProd?.id || '',
+                                materialName: firstProd?.name || '',
+                                categoryId: firstProd?.categoryId || line.categoryId,
+                                unit: firstProd?.unit || 'KG',
+                                sku: firstProd?.sku || '',
+                              });
+                            }}
+                            style={
+                              line.mode === 'EXISTING'
+                                ? {backgroundColor: 'var(--brand-primary)', color: '#ffffff'}
+                                : undefined
+                            }
+                            className={`px-2.5 py-1 text-[11px] font-semibold rounded-md ${
+                              line.mode === 'EXISTING' ? '' : 'text-black dark:text-white'
+                            }`}
+                          >
+                            Existing Raw Material
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              updatePrLine(idx, {
+                                mode: 'NEW',
+                                productId: '',
+                                materialName: line.mode === 'NEW' ? line.materialName : '',
+                                sku: '',
+                                categoryId: line.categoryId || rawMaterialCategories[0]?.id || 'cat-raw',
+                                unit: line.unit || 'KG',
+                              })
+                            }
+                            style={
+                              line.mode === 'NEW'
+                                ? {backgroundColor: 'var(--brand-primary)', color: '#ffffff'}
+                                : undefined
+                            }
+                            className={`px-2.5 py-1 text-[11px] font-semibold rounded-md ${
+                              line.mode === 'NEW' ? '' : 'text-black dark:text-white'
+                            }`}
+                          >
+                            New Raw Material
+                          </button>
+                        </div>
+                      </div>
+
+                      {prItems.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setPrItems((prev) => prev.filter((_, i) => i !== idx))
+                          }
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/40"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          Remove
+                        </button>
+                      )}
+                    </div>
+
+                    {line.mode === 'EXISTING' ? (
+                      <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+                        <div className="sm:col-span-6">
+                          <label className="block text-[11px] font-semibold text-black dark:text-white mb-1">
+                            Select Existing Raw Material *
+                          </label>
+                          <select
+                            required
+                            value={line.productId}
+                            onChange={(e) => {
+                              const prod = rawMaterialById.get(e.target.value);
+                              updatePrLine(idx, {
+                                productId: e.target.value,
+                                materialName: prod?.name || '',
+                                categoryId: prod?.categoryId || line.categoryId,
+                                unit: prod?.unit || 'KG',
+                                sku: prod?.sku || '',
+                              });
+                            }}
+                            className="w-full px-3 py-2 text-xs rounded-xl border border-[var(--brand-primary)] bg-white dark:bg-slate-800 text-black dark:text-white"
+                          >
+                            {rawMaterials.length === 0 ? (
+                              <option value="">No raw materials registered (switch to New)</option>
+                            ) : (
+                              rawMaterials.map((p) => (
+                                <option key={p.id} value={p.id}>
+                                  {p.name} ({p.sku} · Stock: {p.branchStocks?.[prBranchId] ?? 0}{' '}
+                                  {p.unit})
+                                </option>
+                              ))
+                            )}
+                          </select>
+                        </div>
+                        <div className="sm:col-span-3">
+                          <label className="block text-[11px] font-semibold text-black dark:text-white mb-1">
+                            Requested Qty ({selectedProd?.unit || line.unit}) *
+                          </label>
+                          <input
+                            type="number"
+                            step="0.01"
+                            min="0.01"
+                            required
+                            value={line.requestedQty}
+                            onChange={(e) =>
+                              updatePrLine(idx, {requestedQty: e.target.value})
+                            }
+                            className="w-full px-3 py-2 text-xs font-mono rounded-xl border border-[var(--brand-primary)] bg-white dark:bg-slate-800 text-black dark:text-white"
+                          />
+                        </div>
+                        <div className="sm:col-span-3">
+                          <label className="block text-[11px] font-semibold text-black dark:text-white mb-1">
+                            Opt. Est. Price ({currency})
+                          </label>
+                          <input
+                            type="number"
+                            step="0.01"
+                            min="0"
+                            value={line.estimatedUnitPrice}
+                            onChange={(e) =>
+                              updatePrLine(idx, {estimatedUnitPrice: e.target.value})
+                            }
+                            placeholder={
+                              selectedProd ? `Last: ${selectedProd.costPrice}` : 'Optional'
+                            }
+                            className="w-full px-3 py-2 text-xs font-mono rounded-xl border border-[var(--brand-primary)] bg-white dark:bg-slate-800 text-black dark:text-white"
+                          />
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+                        <div className="sm:col-span-5">
+                          <label className="block text-[11px] font-semibold text-black dark:text-white mb-1">
+                            New Raw Material Name *
+                          </label>
+                          <input
+                            type="text"
+                            required
+                            value={line.materialName}
+                            onChange={(e) =>
+                              updatePrLine(idx, {materialName: e.target.value})
+                            }
+                            placeholder="e.g. Smoked Paprika"
+                            className="w-full px-3 py-2 text-xs rounded-xl border border-[var(--brand-primary)] bg-white dark:bg-slate-800 text-black dark:text-white"
+                          />
+                        </div>
+                        <div className="sm:col-span-4">
+                          <label className="block text-[11px] font-semibold text-black dark:text-white mb-1">
+                            Category *
+                          </label>
+                          <select
+                            required
+                            value={line.categoryId}
+                            onChange={(e) =>
+                              updatePrLine(idx, {categoryId: e.target.value})
+                            }
+                            className="w-full px-3 py-2 text-xs rounded-xl border border-[var(--brand-primary)] bg-white dark:bg-slate-800 text-black dark:text-white"
+                          >
+                            {rawMaterialCategories.map((c) => (
+                              <option key={c.id} value={c.id}>
+                                {c.name}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        <div className="sm:col-span-3">
+                          <label className="block text-[11px] font-semibold text-black dark:text-white mb-1">
+                            Unit
+                          </label>
+                          <select
+                            value={line.unit}
+                            onChange={(e) => updatePrLine(idx, {unit: e.target.value})}
+                            className="w-full px-3 py-2 text-xs rounded-xl border border-[var(--brand-primary)] bg-white dark:bg-slate-800 text-black dark:text-white"
+                          >
+                            {PR_UNIT_OPTIONS.map((u) => (
+                              <option key={u} value={u}>
+                                {u}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        <div className="sm:col-span-6">
+                          <label className="block text-[11px] font-semibold text-black dark:text-white mb-1">
+                            Qty *
+                          </label>
+                          <input
+                            type="number"
+                            step="0.01"
+                            min="0.01"
+                            required
+                            value={line.requestedQty}
+                            onChange={(e) =>
+                              updatePrLine(idx, {requestedQty: e.target.value})
+                            }
+                            placeholder="e.g. 1000"
+                            className="w-full px-3 py-2 text-xs font-mono rounded-xl border border-[var(--brand-primary)] bg-white dark:bg-slate-800 text-black dark:text-white"
+                          />
+                        </div>
+                        <div className="sm:col-span-6">
+                          <label className="block text-[11px] font-semibold text-black dark:text-white mb-1">
+                            Opt. Est. Price ({currency})
+                          </label>
+                          <input
+                            type="number"
+                            step="0.01"
+                            min="0"
+                            value={line.estimatedUnitPrice}
+                            onChange={(e) =>
+                              updatePrLine(idx, {estimatedUnitPrice: e.target.value})
+                            }
+                            placeholder="Optional"
+                            className="w-full px-3 py-2 text-xs font-mono rounded-xl border border-[var(--brand-primary)] bg-white dark:bg-slate-800 text-black dark:text-white"
+                          />
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-semibold text-black dark:text-white mb-1">
+                Request Notes
+              </label>
+              <input
+                type="text"
+                value={prNotes}
+                onChange={(e) => setPrNotes(e.target.value)}
+                placeholder="e.g. Urgent low-stock replenishment before weekend shift"
+                className="w-full px-3 py-2 text-sm rounded-xl border border-[var(--brand-primary)] bg-white dark:bg-slate-800 text-black dark:text-white"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-black dark:text-white mb-1">
+                Optional Document Attachment (PDF, Word, Excel, Image)
+              </label>
+              <div className="flex items-center gap-2">
+                <input
+                  type="file"
+                  accept=".pdf,.doc,.docx,.xls,.xlsx,.csv,.txt,.png,.jpg,.jpeg,.gif,.webp"
+                  onChange={handlePrAttachmentChange}
+                  className="block w-full text-xs text-black dark:text-white file:mr-2 file:py-1.5 file:px-3 file:rounded-lg file:border file:border-[var(--brand-primary)] file:text-xs file:font-semibold file:bg-white dark:file:bg-slate-800"
+                />
+                {prAttachmentName && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPrAttachmentName('');
+                      setPrAttachmentDataUrl('');
+                    }}
+                    className="p-1.5 rounded-lg border border-red-300 text-red-600"
+                    title="Remove attachment"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+              {prAttachmentName && (
+                <p className="text-[11px] text-emerald-700 dark:text-emerald-400 mt-1 truncate">
+                  Attached: {prAttachmentName}
+                </p>
+              )}
+            </div>
+          </div>
+
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={() => setPrModalOpen(false)}
+              className="px-4 py-2 text-sm rounded-xl border border-[var(--brand-primary)] text-black dark:text-white"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={saving || prItems.length === 0}
+              style={{backgroundColor: 'var(--brand-btn)'}}
+              className="px-5 py-2 text-sm font-semibold rounded-xl text-white disabled:opacity-50"
+            >
+              {saving ? 'Submitting...' : 'Submit Purchase Request'}
+            </button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* View Purchase Request Details & Print Modal */}
+      <Modal
+        open={Boolean(viewingPr)}
+        onClose={() => setViewingPr(null)}
+        title={`Purchase Request — ${viewingPr?.requestCode}`}
+        subtitle={
+          viewingPr
+            ? `${PR_STATUS_META[viewingPr.status]?.label || viewingPr.status} · Branch: ${
+                allBranches.find((b) => b.id === viewingPr.branchId)?.name || viewingPr.branchId
+              }`
+            : undefined
+        }
+        size="lg"
+      >
+        {viewingPr && (() => {
+          const prLines =
+            Array.isArray(viewingPr.items) && viewingPr.items.length > 0
+              ? viewingPr.items
+              : [
+                  {
+                    id: `${viewingPr.id}-0`,
+                    isNewMaterial: !viewingPr.productId,
+                    productId: viewingPr.productId,
+                    materialName: viewingPr.materialName,
+                    sku: viewingPr.sku,
+                    categoryId: viewingPr.categoryId,
+                    unit: viewingPr.unit,
+                    requestedQty: viewingPr.requestedQty,
+                    estimatedUnitPrice: viewingPr.estimatedUnitPrice,
+                  } as PurchaseRequestItem,
+                ];
+          return (
+            <div className="space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 rounded-xl border border-[var(--brand-primary)]/40 p-3 text-xs text-black dark:text-white">
+                <div className="space-y-1">
+                  <p>
+                    <strong>PRO / RFQ ID:</strong>{' '}
+                    <span className="font-mono font-bold text-[#2563EB]">
+                      {viewingPr.requestCode}
+                    </span>
+                  </p>
+                  <p>
+                    <strong>Created Date:</strong>{' '}
+                    <span className="font-mono">
+                      {new Date(viewingPr.createdAt).toLocaleString()}
+                    </span>
+                  </p>
+                  <p>
+                    <strong>Requested By:</strong> {viewingPr.requestedByName}
+                  </p>
+                  <p>
+                    <strong>Delivery End Date:</strong>{' '}
+                    <span className="font-mono">{viewingPr.deliveryEndDate || '—'}</span>
+                  </p>
+                </div>
+                <div className="space-y-1 sm:text-right">
+                  <p>
+                    <strong>Status:</strong>{' '}
+                    {PR_STATUS_META[viewingPr.status]?.label || viewingPr.status}
+                  </p>
+                  {viewingPr.reviewedByName && (
+                    <p>
+                      <strong>Reviewed By:</strong> {viewingPr.reviewedByName}
+                      {viewingPr.reviewedAt
+                        ? ` (${new Date(viewingPr.reviewedAt).toLocaleString()})`
+                        : ''}
+                    </p>
+                  )}
+                  {viewingPr.acceptedDeliveryDate && (
+                    <p>
+                      <strong>Accepted Delivery Date:</strong>{' '}
+                      <span className="font-mono">{viewingPr.acceptedDeliveryDate}</span>
+                    </p>
+                  )}
+                  {viewingPr.linkedGrnNumber && (
+                    <p>
+                      <strong>Linked GRN:</strong>{' '}
+                      <span className="font-mono font-semibold text-emerald-700 dark:text-emerald-400">
+                        {viewingPr.linkedGrnNumber}
+                      </span>
+                      {viewingPr.purchasedByName ? ` (${viewingPr.purchasedByName})` : ''}
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              {(viewingPr.notes || viewingPr.reviewNotes) && (
+                <div className="rounded-xl border border-[var(--brand-primary)]/30 bg-slate-50 dark:bg-slate-800/40 p-3 text-xs text-black dark:text-white space-y-1">
+                  {viewingPr.notes && (
+                    <p>
+                      <strong>Request Notes:</strong> {viewingPr.notes}
+                    </p>
+                  )}
+                  {viewingPr.reviewNotes && (
+                    <p>
+                      <strong>Purchasing Officer Notes:</strong> {viewingPr.reviewNotes}
+                    </p>
+                  )}
+                </div>
+              )}
+
+              <div className="rounded-xl border border-[var(--brand-primary)] overflow-x-auto">
+                <table className="w-full text-xs">
+                  <thead className="border-b border-[var(--brand-primary)]/30 text-black dark:text-white">
+                    <tr>
+                      <th className="py-2 px-3 text-left">#</th>
+                      <th className="py-2 px-3 text-left">Material &amp; Source</th>
+                      <th className="py-2 px-3 text-left">Category</th>
+                      <th className="py-2 px-3 text-right">Requested Qty</th>
+                      <th className="py-2 px-3 text-right">Accepted Qty</th>
+                      <th className="py-2 px-3 text-right">Est. Price</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[var(--brand-primary)]/20 text-black dark:text-white">
+                    {prLines.map((it, idx) => (
+                      <tr key={it.id || idx}>
+                        <td className="py-2 px-3 font-mono">{idx + 1}</td>
+                        <td className="py-2 px-3">
+                          <div className="flex items-center gap-1.5 font-semibold">
+                            <span>{it.materialName}</span>
+                            <span
+                              className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
+                                it.isNewMaterial || !it.productId
+                                  ? 'bg-purple-100 text-purple-800 dark:bg-purple-950/60 dark:text-purple-300'
+                                  : 'bg-sky-100 text-sky-800 dark:bg-sky-950/60 dark:text-sky-300'
+                              }`}
+                            >
+                              {it.isNewMaterial || !it.productId ? 'New' : 'Existing'}
+                            </span>
+                          </div>
+                          {it.sku && (
+                            <div className="text-[11px] font-mono opacity-75">SKU: {it.sku}</div>
+                          )}
+                        </td>
+                        <td className="py-2 px-3">
+                          {it.categoryName || getCategoryName(it.categoryId)}
+                        </td>
+                        <td className="py-2 px-3 text-right font-mono tabular-nums">
+                          {it.requestedQty} {it.unit}
+                        </td>
+                        <td className="py-2 px-3 text-right font-mono tabular-nums font-semibold">
+                          {viewingPr.status === 'PENDING' ? (
+                            <span className="opacity-60">Pending</span>
+                          ) : it.accepted === false ? (
+                            <span className="text-red-600 dark:text-red-400">Declined</span>
+                          ) : (
+                            <span className="text-emerald-700 dark:text-emerald-400">
+                              {it.acceptedQty ?? it.requestedQty} {it.unit}
+                            </span>
+                          )}
+                        </td>
+                        <td className="py-2 px-3 text-right font-mono tabular-nums">
+                          {it.estimatedUnitPrice !== undefined
+                            ? `${it.estimatedUnitPrice.toLocaleString()} ${currency}/${it.unit}`
+                            : '—'}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              {(viewingPr.attachmentName || viewingPr.attachmentDataUrl) && (
+                <div className="rounded-xl border border-[var(--brand-primary)]/40 bg-slate-50 dark:bg-slate-800/50 p-3 flex flex-wrap items-center justify-between gap-2 text-xs text-black dark:text-white">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Paperclip className="w-4 h-4 shrink-0 text-[var(--brand-primary)]" />
+                    <span className="truncate">
+                      Attached Document:{' '}
+                      <strong>{viewingPr.attachmentName || 'Document'}</strong>
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setViewingAttachment({
+                          name: viewingPr.attachmentName || `${viewingPr.requestCode}-doc`,
+                          dataUrl: viewingPr.attachmentDataUrl,
+                        })
+                      }
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[var(--brand-primary)] text-xs font-semibold text-[var(--brand-primary)] hover:bg-[var(--brand-primary-soft)]"
+                    >
+                      <Eye className="w-3.5 h-3.5" />
+                      View
+                    </button>
+                    {viewingPr.attachmentDataUrl && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          downloadAttachment(
+                            viewingPr.attachmentName || `${viewingPr.requestCode}-doc`,
+                            viewingPr.attachmentDataUrl
+                          )
+                        }
+                        style={{backgroundColor: 'var(--brand-btn)'}}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold text-white hover:opacity-95"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        Download
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
+                <div className="flex items-center gap-2">
+                  {viewingPr.status === 'PENDING' && canReviewPurchaseRequest && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setViewingPr(null);
+                        navigate('/purchases?tab=requests');
+                      }}
+                      style={{backgroundColor: 'var(--brand-btn)'}}
+                      className="inline-flex items-center gap-1 px-3 py-2 rounded-xl text-xs font-semibold text-white hover:opacity-95"
+                    >
+                      <ShoppingCart className="w-3.5 h-3.5" />
+                      Review in Purchases &gt; Purchase Requests
+                    </button>
+                  )}
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setViewingPr(null)}
+                    className="px-4 py-2 text-xs font-semibold rounded-xl border border-[var(--brand-primary)] text-black dark:text-white"
+                  >
+                    Close
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handlePrintSinglePr(viewingPr)}
+                    style={{backgroundColor: 'var(--brand-btn)'}}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-xl text-white hover:opacity-95"
+                  >
+                    <Printer className="w-3.5 h-3.5" />
+                    Print PRO / RFQ
+                  </button>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
+      </Modal>
+
+      {/* Review Purchase Request Modal (Selective Item Accept with Qty / Reject by Purchase Officer) */}
+      <Modal
+        open={Boolean(reviewingPr)}
+        onClose={() => setReviewingPr(null)}
+        title={`${
+          reviewDecision === 'ACCEPTED' ? 'Accept' : 'Reject'
+        } Purchase Request — ${reviewingPr?.requestCode}`}
+        subtitle={
+          reviewingPr
+            ? `${reviewItemChoices.length} material line(s) requested by ${reviewingPr.requestedByName}`
+            : undefined
+        }
+        size={reviewDecision === 'ACCEPTED' ? 'lg' : 'sm'}
+      >
+        {reviewingPr && (
+          <form onSubmit={handleReviewPurchaseRequest} className="space-y-4">
+            <div className="rounded-xl border border-[var(--brand-primary)]/40 p-3 text-xs text-black dark:text-white flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <p>
+                  Requested At:{' '}
+                  <span className="font-mono">
+                    {new Date(reviewingPr.createdAt).toLocaleString()}
+                  </span>
+                </p>
+                {reviewingPr.deliveryEndDate && (
+                  <p>
+                    Requested Delivery End Date:{' '}
+                    <strong className="font-mono">{reviewingPr.deliveryEndDate}</strong>
+                  </p>
+                )}
+              </div>
+              {reviewingPr.attachmentName && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setViewingAttachment({
+                      name: reviewingPr.attachmentName || `${reviewingPr.requestCode}-doc`,
+                      dataUrl: reviewingPr.attachmentDataUrl,
+                    })
+                  }
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[var(--brand-primary)] text-xs font-semibold text-[var(--brand-primary)]"
+                >
+                  <Paperclip className="w-3.5 h-3.5" />
+                  View Attached Document
+                </button>
+              )}
+            </div>
+
+            {reviewDecision === 'ACCEPTED' && (
+              <>
+                <div className="rounded-xl border border-[var(--brand-primary)] overflow-x-auto">
+                  <table className="w-full text-xs">
+                    <thead className="border-b border-[var(--brand-primary)]/30 text-black dark:text-white">
+                      <tr>
+                        <th className="py-2 px-3 text-left">Accept</th>
+                        <th className="py-2 px-3 text-left">Material</th>
+                        <th className="py-2 px-3 text-right">Requested Qty</th>
+                        <th className="py-2 px-3 text-right">Accepted Qty *</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[var(--brand-primary)]/20 text-black dark:text-white">
+                      {reviewItemChoices.map((choice, idx) => (
+                        <tr key={choice.id || idx}>
+                          <td className="py-2 px-3">
+                            <input
+                              type="checkbox"
+                              checked={choice.accepted}
+                              onChange={(e) =>
+                                setReviewItemChoices((prev) =>
+                                  prev.map((row, i) =>
+                                    i === idx ? {...row, accepted: e.target.checked} : row
+                                  )
+                                )
+                              }
+                              className="h-4 w-4 rounded border-[var(--brand-primary)]"
+                            />
+                          </td>
+                          <td className="py-2 px-3">
+                            <div className="font-semibold flex items-center gap-1.5">
+                              <span>{choice.materialName}</span>
+                              {choice.isNewMaterial && (
+                                <span className="px-1.5 py-0.5 rounded bg-purple-100 text-purple-800 dark:bg-purple-950/60 dark:text-purple-300 text-[10px]">
+                                  New
+                                </span>
+                              )}
+                            </div>
+                          </td>
+                          <td className="py-2 px-3 text-right font-mono">
+                            {choice.requestedQty} {choice.unit}
+                          </td>
+                          <td className="py-2 px-3 text-right">
+                            <input
+                              type="number"
+                              step="0.01"
+                              min="0.01"
+                              disabled={!choice.accepted}
+                              value={choice.acceptedQty}
+                              onChange={(e) =>
+                                setReviewItemChoices((prev) =>
+                                  prev.map((row, i) =>
+                                    i === idx ? {...row, acceptedQty: e.target.value} : row
+                                  )
+                                )
+                              }
+                              className="w-28 px-2.5 py-1 text-right font-mono text-xs rounded-lg border border-[var(--brand-primary)] bg-white dark:bg-slate-800 text-black dark:text-white disabled:opacity-40"
+                            />
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-black dark:text-white mb-1">
+                    Accepted Delivery Date (Optional)
+                  </label>
+                  <input
+                    type="date"
+                    value={acceptedDeliveryDate}
+                    onChange={(e) => setAcceptedDeliveryDate(e.target.value)}
+                    className="w-full px-3 py-2 text-sm rounded-xl border border-[var(--brand-primary)] bg-white dark:bg-slate-800 text-black dark:text-white"
+                  />
+                </div>
+              </>
+            )}
+
+            <div>
+              <label className="block text-xs font-semibold text-black dark:text-white mb-1">
+                Review Notes {reviewDecision === 'REJECTED' ? '(Recommended)' : '(Optional)'}
+              </label>
+              <textarea
+                rows={2}
+                value={reviewNotes}
+                onChange={(e) => setReviewNotes(e.target.value)}
+                placeholder={
+                  reviewDecision === 'ACCEPTED'
+                    ? 'Supplier confirmation / delivery schedule...'
+                    : 'Reason for rejecting request...'
+                }
+                className="w-full px-3 py-2 text-sm rounded-xl border border-[var(--brand-primary)] bg-white dark:bg-slate-800 text-black dark:text-white"
+              />
+            </div>
+
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setReviewingPr(null)}
+                className="px-4 py-2 text-sm rounded-xl border border-[var(--brand-primary)] text-black dark:text-white"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={saving}
+                style={
+                  reviewDecision === 'ACCEPTED'
+                    ? {backgroundColor: 'var(--brand-btn)'}
+                    : undefined
+                }
+                className={`px-4 py-2 text-sm font-semibold rounded-xl text-white disabled:opacity-50 ${
+                  reviewDecision === 'REJECTED' ? 'bg-red-600 hover:bg-red-700' : ''
+                }`}
+              >
+                {saving
+                  ? 'Saving...'
+                  : reviewDecision === 'ACCEPTED'
+                  ? 'Confirm Accept Selected Items'
+                  : 'Confirm Reject Request'}
+              </button>
+            </div>
+          </form>
+        )}
+      </Modal>
+
+      {/* Isolated Single PRO / RFQ Print Document */}
+      {printingPr &&
+        createPortal(
+          <div className="print-only-doc hidden print:block max-w-2xl mx-auto text-black bg-white p-6 space-y-4">
+            <div className="flex items-start justify-between border-b-2 border-[#2563EB] pb-3">
+              <div>
+                <h1 className="text-xl font-bold text-[#2563EB]">
+                  {company?.name || "Guansa Ma'ed"}
+                </h1>
+                <p className="text-xs text-black">{company?.address || ''}</p>
+                <p className="text-xs text-black">
+                  Tel: {company?.phone || ''} · TIN: {company?.tin || ''}
+                </p>
+              </div>
+              <div className="text-right font-mono text-xs">
+                <p className="text-sm font-bold">PURCHASE REQUEST ORDER (PRO / RFQ)</p>
+                <p className="font-semibold text-[#2563EB]">{printingPr.requestCode}</p>
+                <p>Created: {new Date(printingPr.createdAt).toLocaleString()}</p>
+                <p>Status: {PR_STATUS_META[printingPr.status]?.label || printingPr.status}</p>
+              </div>
+            </div>
+
+            <div className="flex justify-between text-xs border-b border-slate-300 pb-3">
+              <div>
+                <p>
+                  <strong>Target Branch:</strong>{' '}
+                  {allBranches.find((b) => b.id === printingPr.branchId)?.name ||
+                    printingPr.branchId}
+                </p>
+                <p>
+                  <strong>Requested By (Inventory Officer):</strong> {printingPr.requestedByName}
+                </p>
+                <p>
+                  <strong>Delivery End Date:</strong> {printingPr.deliveryEndDate || '—'}
+                </p>
+              </div>
+              <div className="text-right">
+                {printingPr.reviewedByName && (
+                  <p>
+                    <strong>Reviewed By:</strong> {printingPr.reviewedByName}
+                  </p>
+                )}
+                {printingPr.acceptedDeliveryDate && (
+                  <p>
+                    <strong>Accepted Delivery:</strong> {printingPr.acceptedDeliveryDate}
+                  </p>
+                )}
+                {printingPr.linkedGrnNumber && (
+                  <p>
+                    <strong>Linked GRN:</strong> {printingPr.linkedGrnNumber}
+                  </p>
+                )}
+              </div>
+            </div>
+
+            <table className="w-full text-xs border-collapse border border-slate-300">
+              <thead>
+                <tr className="bg-slate-100 border-b border-slate-300">
+                  <th className="py-2 px-3 text-left">#</th>
+                  <th className="py-2 px-3 text-left">Material &amp; Type</th>
+                  <th className="py-2 px-3 text-left">Category</th>
+                  <th className="py-2 px-3 text-right">Requested Qty</th>
+                  <th className="py-2 px-3 text-right">Accepted Qty</th>
+                  <th className="py-2 px-3 text-right">Est. Unit Price</th>
+                </tr>
+              </thead>
+              <tbody>
+                {(printingPr.items && printingPr.items.length > 0
+                  ? printingPr.items
+                  : [
+                      {
+                        id: `${printingPr.id}-0`,
+                        isNewMaterial: !printingPr.productId,
+                        productId: printingPr.productId,
+                        materialName: printingPr.materialName,
+                        sku: printingPr.sku,
+                        categoryId: printingPr.categoryId,
+                        unit: printingPr.unit,
+                        requestedQty: printingPr.requestedQty,
+                        estimatedUnitPrice: printingPr.estimatedUnitPrice,
+                      } as PurchaseRequestItem,
+                    ]
+                ).map((it, idx) => (
+                  <tr key={it.id || idx} className="border-b border-slate-200">
+                    <td className="py-2 px-3 font-mono">{idx + 1}</td>
+                    <td className="py-2 px-3">
+                      <div className="font-medium">
+                        {it.materialName} ({it.isNewMaterial || !it.productId ? 'New' : 'Existing'})
+                      </div>
+                      {it.sku && <div className="text-[10px] text-slate-600">{it.sku}</div>}
+                    </td>
+                    <td className="py-2 px-3">
+                      {it.categoryName || getCategoryName(it.categoryId)}
+                    </td>
+                    <td className="py-2 px-3 text-right font-mono">
+                      {it.requestedQty} {it.unit}
+                    </td>
+                    <td className="py-2 px-3 text-right font-mono">
+                      {printingPr.status === 'PENDING'
+                        ? '—'
+                        : it.accepted === false
+                        ? 'Declined'
+                        : `${it.acceptedQty ?? it.requestedQty} ${it.unit}`}
+                    </td>
+                    <td className="py-2 px-3 text-right font-mono">
+                      {it.estimatedUnitPrice !== undefined
+                        ? `${it.estimatedUnitPrice.toLocaleString()} ${currency}`
+                        : '—'}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+
+            {printingPr.notes && (
+              <p className="text-xs">
+                <strong>Request Notes:</strong> {printingPr.notes}
+              </p>
+            )}
+            {printingPr.reviewNotes && (
+              <p className="text-xs">
+                <strong>Purchasing Review Notes:</strong> {printingPr.reviewNotes}
+              </p>
+            )}
+          </div>,
+          document.body
+        )}
+
+      <AttachmentViewerModal
+        open={Boolean(viewingAttachment)}
+        onClose={() => setViewingAttachment(null)}
+        attachmentName={viewingAttachment?.name}
+        attachmentDataUrl={viewingAttachment?.dataUrl}
+      />
     </div>
   );
 };

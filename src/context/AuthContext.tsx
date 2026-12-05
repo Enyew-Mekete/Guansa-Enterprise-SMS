@@ -16,6 +16,7 @@ import {
 } from '../lib/api.ts';
 import {
   type BootstrapSnapshot,
+  clearCachedSnapshot,
   enqueueOfflineMutation,
   flushOfflineQueue,
   getOfflineQueue,
@@ -85,7 +86,8 @@ export const AuthProvider: React.FC<{children: React.ReactNode}> = ({
   const bootstrapQuery = useQuery<BootstrapSnapshot | null>({
     queryKey: ['bootstrap', token],
     enabled: Boolean(token),
-    staleTime: 5_000,
+    staleTime: 0,
+    refetchOnMount: 'always',
     refetchOnWindowFocus: true,
     refetchInterval: () =>
       typeof navigator !== 'undefined' && navigator.onLine ? 8_000 : false,
@@ -93,7 +95,9 @@ export const AuthProvider: React.FC<{children: React.ReactNode}> = ({
     retry: false,
     queryFn: async () => {
       try {
-        const res = await api.get<BootstrapSnapshot>('/bootstrap');
+        const res = await api.get<BootstrapSnapshot>('/bootstrap', {
+          headers: {'Cache-Control': 'no-cache', Pragma: 'no-cache'},
+        });
         saveCachedSnapshot(res.data);
         if (res.data.user) {
           setCachedUser(res.data.user);
@@ -105,12 +109,18 @@ export const AuthProvider: React.FC<{children: React.ReactNode}> = ({
         if (err?.response?.status === 401) {
           localStorage.removeItem(TOKEN_STORAGE_KEY);
           localStorage.removeItem(USER_STORAGE_KEY);
+          clearCachedSnapshot();
           setToken(null);
           setCachedUser(null);
           return null;
         }
-        const cached = loadCachedSnapshot();
-        if (cached) return cached;
+        // Only fall back to localStorage snapshot when genuinely offline / network unreachable.
+        const offlineOrNetworkErr =
+          (typeof navigator !== 'undefined' && !navigator.onLine) || !err?.response;
+        if (offlineOrNetworkErr) {
+          const cached = loadCachedSnapshot();
+          if (cached) return cached;
+        }
         throw err;
       }
     },
@@ -159,6 +169,7 @@ export const AuthProvider: React.FC<{children: React.ReactNode}> = ({
 
   const loginSuccess = useCallback(
     (newToken: string, newUser: PublicUser) => {
+      clearCachedSnapshot();
       localStorage.setItem(TOKEN_STORAGE_KEY, newToken);
       localStorage.setItem(USER_STORAGE_KEY, JSON.stringify(newUser));
       setToken(newToken);
@@ -178,6 +189,7 @@ export const AuthProvider: React.FC<{children: React.ReactNode}> = ({
     }
     localStorage.removeItem(TOKEN_STORAGE_KEY);
     localStorage.removeItem(USER_STORAGE_KEY);
+    clearCachedSnapshot();
     setToken(null);
     setCachedUser(null);
     queryClient.clear();
@@ -217,7 +229,7 @@ export const AuthProvider: React.FC<{children: React.ReactNode}> = ({
   }, [bootstrapQuery.data?.config?.security?.sessionTimeoutMinutes, logout, toast, token]);
 
   const activeUser = bootstrapQuery.data?.user || cachedUser;
-  const snapshotData = bootstrapQuery.data || loadCachedSnapshot();
+  const snapshotData = bootstrapQuery.data ?? (!isOnline ? loadCachedSnapshot() : null);
 
   const hasAllBranches = React.useMemo(() => {
     if (!activeUser) return false;
@@ -307,10 +319,10 @@ export const AuthProvider: React.FC<{children: React.ReactNode}> = ({
   );
 
   useEffect(() => {
-    if (bootstrapQuery.isError && !loadCachedSnapshot()) {
+    if (bootstrapQuery.isError && !snapshotData) {
       toast('Connection Error', getErrorMessage(bootstrapQuery.error), 'error');
     }
-  }, [bootstrapQuery.isError, bootstrapQuery.error, toast]);
+  }, [bootstrapQuery.isError, bootstrapQuery.error, snapshotData, toast]);
 
   return (
     <AuthContext.Provider
@@ -318,7 +330,7 @@ export const AuthProvider: React.FC<{children: React.ReactNode}> = ({
         user: activeUser,
         token,
         data: snapshotData,
-        isLoading: Boolean(token) && bootstrapQuery.isLoading && !loadCachedSnapshot(),
+        isLoading: Boolean(token) && bootstrapQuery.isLoading && !snapshotData,
         isOnline,
         pendingSyncCount,
         allowedBranches,

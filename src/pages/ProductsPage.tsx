@@ -1,17 +1,21 @@
 import React, {useEffect, useMemo, useState} from 'react';
 import {createPortal, flushSync} from 'react-dom';
 import {
+  AlertTriangle,
   Barcode,
+  CheckCircle2,
   Edit2,
   ImagePlus,
   Package,
   Plus,
+  Power,
   Printer,
   QrCode,
   RefreshCw,
   Search,
   Trash2,
   Upload,
+  XCircle,
 } from 'lucide-react';
 import {useAuth} from '../context/AuthContext.tsx';
 import {useToast} from '../context/ToastContext.tsx';
@@ -32,6 +36,14 @@ import {
   hasProductInBranch,
   useBranchFilter,
 } from '../components/ui/BranchFilterSelect.tsx';
+import {
+  ErpEmptyState,
+  ErpKpiCard,
+  ErpPageHeader,
+  ErpStatusBadge,
+  SortableTh,
+  useSortableData,
+} from '../components/ui/ErpPrimitives.tsx';
 import {ExportToolbar} from '../components/ui/ExportToolbar.tsx';
 import {Modal} from '../components/ui/Modal.tsx';
 import {
@@ -47,7 +59,10 @@ export const ProductsPage: React.FC = () => {
 
   const [search, setSearch] = useState('');
   const [catFilter, setCatFilter] = useState('ALL');
-  const [stockFilter, setStockFilter] = useState<'ALL' | 'LOW' | 'OUT'>('ALL');
+  const [stockFilter, setStockFilter] = useState<
+    'ALL' | 'ACTIVE_STATUS' | 'LOW' | 'OUT' | 'OVERRIDE'
+  >('ALL');
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
 
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<Product | null>(null);
@@ -57,7 +72,6 @@ export const ProductsPage: React.FC = () => {
   const [importRows, setImportRows] = useState<Array<Record<string, unknown>>>([]);
   const [saving, setSaving] = useState(false);
 
-  // Form states
   const [sourceMaterialId, setSourceMaterialId] = useState('');
   const [name, setName] = useState('');
   const [sku, setSku] = useState('');
@@ -74,25 +88,24 @@ export const ProductsPage: React.FC = () => {
   const [trackExpiry, setTrackExpiry] = useState(false);
   const [isFinishedGood, setIsFinishedGood] = useState(true);
   const [allowDirectSale, setAllowDirectSale] = useState(true);
+  const [status, setStatus] = useState<'ACTIVE' | 'INACTIVE'>('ACTIVE');
 
   const products = data?.products || [];
   const categories = data?.categories || [];
+  const branches = data?.branches || [];
   const allocations = data?.allocations || [];
   const currency = data?.config?.company?.currency || 'ETB';
 
-  // Separate Product Categories from Raw Material Categories
   const productCategories = useMemo(() => {
     const list = categories.filter((c) => c.categoryType !== 'RAW_MATERIAL');
     return list.length > 0 ? list : categories;
   }, [categories]);
 
-  // Exclude pure Raw Materials from Product Catalog & Barcode Registry (show ONLY prepared recipe goods & direct-sale products)
   const catalogProducts = useMemo(
     () => products.filter((p) => p.isFinishedGood || Boolean(p.allowDirectSale)),
     [products]
   );
 
-  // Available Raw Materials selectable when registering a new product
   const availableRawMaterials = useMemo(() => {
     const rawMats = products.filter((p) => !p.isFinishedGood && !p.deletedAt);
     const activeAllocMap = new Map<string, number>();
@@ -140,6 +153,18 @@ export const ProductsPage: React.FC = () => {
     );
   };
 
+  const getBranchLabel = (p: Product) => {
+    if (branchFilter !== 'ALL') {
+      return branches.find((b) => b.id === branchFilter)?.name || branchFilter;
+    }
+    const activeBranchIds = Object.keys(p.branchStocks || {});
+    if (activeBranchIds.length === 0) return 'Unassigned';
+    if (activeBranchIds.length === 1) {
+      return branches.find((b) => b.id === activeBranchIds[0])?.name || activeBranchIds[0];
+    }
+    return `${activeBranchIds.length} Branches`;
+  };
+
   useEffect(() => {
     const onAfterPrint = () => {
       document.body.removeAttribute('data-print-mode');
@@ -164,19 +189,53 @@ export const ProductsPage: React.FC = () => {
     }, 1000);
   };
 
+  const scopedCatalog = useMemo(
+    () =>
+      catalogProducts.filter((p) => {
+        if (branchFilter !== 'ALL') return hasProductInBranch(p, branchFilter);
+        if (!hasAllBranches) return allowedBranches.some((b) => hasProductInBranch(p, b.id));
+        return true;
+      }),
+    [catalogProducts, branchFilter, hasAllBranches, allowedBranches]
+  );
+
+  const summary = useMemo(() => {
+    const total = scopedCatalog.length;
+    const active = scopedCatalog.filter((p) => p.status === 'ACTIVE').length;
+    const low = scopedCatalog.filter((p) => {
+      const q = getScopedQty(p);
+      return q > 0 && q <= p.reorderLevel;
+    }).length;
+    const out = scopedCatalog.filter((p) => getScopedQty(p) <= 0).length;
+    return {total, active, low, out};
+  }, [scopedCatalog, branchFilter, hasAllBranches, allowedBranches]);
+
+  const overrideProductIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const rec of data?.recipeProductions || []) {
+      if (!rec.manualOverride) continue;
+      if (branchFilter !== 'ALL' && rec.branchId !== branchFilter) continue;
+      if (
+        branchFilter === 'ALL' &&
+        !hasAllBranches &&
+        !allowedBranches.some((b) => b.id === rec.branchId)
+      ) {
+        continue;
+      }
+      ids.add(rec.finishedProductId);
+    }
+    return ids;
+  }, [data?.recipeProductions, branchFilter, hasAllBranches, allowedBranches]);
+
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return catalogProducts.filter((p) => {
-      if (branchFilter !== 'ALL') {
-        if (!hasProductInBranch(p, branchFilter)) return false;
-      } else if (!hasAllBranches) {
-        if (!allowedBranches.some((b) => hasProductInBranch(p, b.id))) return false;
-      }
+    return scopedCatalog.filter((p) => {
       const qty = getScopedQty(p);
       if (catFilter !== 'ALL' && p.categoryId !== catFilter) return false;
-      if (stockFilter === 'LOW' && (qty > p.reorderLevel || qty <= 0))
-        return false;
+      if (stockFilter === 'ACTIVE_STATUS' && p.status !== 'ACTIVE') return false;
+      if (stockFilter === 'LOW' && (qty > p.reorderLevel || qty <= 0)) return false;
       if (stockFilter === 'OUT' && qty > 0) return false;
+      if (stockFilter === 'OVERRIDE' && !overrideProductIds.has(p.id)) return false;
       if (!q) return true;
       return (
         p.name.toLowerCase().includes(q) ||
@@ -185,9 +244,35 @@ export const ProductsPage: React.FC = () => {
         p.variant.toLowerCase().includes(q)
       );
     });
-  }, [catalogProducts, search, catFilter, stockFilter, branchFilter, hasAllBranches, allowedBranches]);
+  }, [
+    scopedCatalog,
+    search,
+    catFilter,
+    stockFilter,
+    overrideProductIds,
+    branchFilter,
+    hasAllBranches,
+    allowedBranches,
+  ]);
 
-  const pagination = useTablePagination(filtered);
+  const sortAccessors = useMemo(
+    () => ({
+      name: (p: Product) => p.name,
+      sku: (p: Product) => p.sku,
+      barcode: (p: Product) => p.barcode,
+      category: (p: Product) => categories.find((c) => c.id === p.categoryId)?.name || '',
+      branch: (p: Product) => getBranchLabel(p),
+      costPrice: (p: Product) => p.costPrice,
+      sellingPrice: (p: Product) => p.sellingPrice,
+      qty: (p: Product) => getScopedQty(p),
+      reorderLevel: (p: Product) => p.reorderLevel,
+      status: (p: Product) => p.status,
+    }),
+    [categories, branches, branchFilter, hasAllBranches, allowedBranches]
+  );
+
+  const {sortedItems, sort, toggleSort} = useSortableData(filtered, sortAccessors);
+  const pagination = useTablePagination(sortedItems);
 
   const defaultBranchId =
     (branchFilter !== 'ALL' ? branchFilter : '') ||
@@ -223,15 +308,14 @@ export const ProductsPage: React.FC = () => {
     setVariant('');
     setCostPrice(String(defaultMat?.costPrice ?? 0));
     setSellingPrice('0');
-    setReorderLevel(
-      String(data?.config?.notifications?.defaultReorderLevel ?? 10)
-    );
+    setReorderLevel(String(data?.config?.notifications?.defaultReorderLevel ?? 10));
     setCurrentQty('0');
     setBranchId(defaultBranchId);
     setImageUrl('');
     setTrackExpiry(false);
     setIsFinishedGood(true);
     setAllowDirectSale(true);
+    setStatus('ACTIVE');
     setModalOpen(true);
 
     if (isOnline) {
@@ -242,14 +326,10 @@ export const ProductsPage: React.FC = () => {
             setSku((prev) => (prev === initialSku ? res.data.sku : prev));
           }
           if (res.data?.barcode) {
-            setBarcode((prev) =>
-              prev === initialBarcode ? res.data.barcode : prev
-            );
+            setBarcode((prev) => (prev === initialBarcode ? res.data.barcode : prev));
           }
         })
-        .catch(() => {
-          // keep local sequential fallback
-        });
+        .catch(() => {});
     }
   };
 
@@ -274,21 +354,16 @@ export const ProductsPage: React.FC = () => {
     setTrackExpiry(p.trackExpiry);
     setIsFinishedGood(p.isFinishedGood);
     setAllowDirectSale(Boolean(p.allowDirectSale));
+    setStatus(p.status);
     setModalOpen(true);
   };
 
   const handleSuggestNextSku = () => {
-    const nextSku = suggestNextUniqueSku(products, undefined, editing?.id);
-    setSku(nextSku);
+    setSku(suggestNextUniqueSku(products, undefined, editing?.id));
   };
 
   const handleSuggestNextBarcode = () => {
-    const nextBarcode = suggestNextUniqueBarcode(
-      products,
-      undefined,
-      editing?.id
-    );
-    setBarcode(nextBarcode);
+    setBarcode(suggestNextUniqueBarcode(products, undefined, editing?.id));
   };
 
   const handleImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -296,9 +371,7 @@ export const ProductsPage: React.FC = () => {
     if (!file) return;
     const reader = new FileReader();
     reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        setImageUrl(reader.result);
-      }
+      if (typeof reader.result === 'string') setImageUrl(reader.result);
     };
     reader.readAsDataURL(file);
   };
@@ -317,33 +390,18 @@ export const ProductsPage: React.FC = () => {
     }
     const skuDup = findDuplicateProductBySku(products, cleanedSku, editing?.id);
     if (skuDup) {
-      toast(
-        'Duplicate SKU',
-        `SKU "${cleanedSku}" is already used by "${skuDup.name}" across branches.`,
-        'error'
-      );
+      toast('Duplicate SKU', `SKU "${cleanedSku}" is already used by "${skuDup.name}" across branches.`, 'error');
       return;
     }
-    const barcodeDup = findDuplicateProductByBarcode(
-      products,
-      cleanedBarcode,
-      editing?.id
-    );
+    const barcodeDup = findDuplicateProductByBarcode(products, cleanedBarcode, editing?.id);
     if (barcodeDup) {
-      toast(
-        'Duplicate Barcode',
-        `Barcode "${cleanedBarcode}" is already used by "${barcodeDup.name}" (${barcodeDup.sku}) across branches.`,
-        'error'
-      );
+      toast('Duplicate Barcode', `Barcode "${cleanedBarcode}" is already used by "${barcodeDup.name}" (${barcodeDup.sku}) across branches.`, 'error');
       return;
     }
 
     setSaving(true);
     const payload = {
-      sourceMaterialId:
-        sourceMaterialId && sourceMaterialId !== '__existing__'
-          ? sourceMaterialId
-          : undefined,
+      sourceMaterialId: sourceMaterialId && sourceMaterialId !== '__existing__' ? sourceMaterialId : undefined,
       name: name.trim(),
       sku: cleanedSku,
       barcode: cleanedBarcode,
@@ -359,6 +417,7 @@ export const ProductsPage: React.FC = () => {
       trackExpiry,
       isFinishedGood,
       allowDirectSale,
+      status,
     };
 
     try {
@@ -392,11 +451,7 @@ export const ProductsPage: React.FC = () => {
             ...prev.products,
           ],
         }));
-        toast(
-          'Saved Offline',
-          `${name} queued locally and will sync when online.`,
-          'warning'
-        );
+        toast('Saved Offline', `${name} queued locally and will sync when online.`, 'warning');
         setModalOpen(false);
         return;
       }
@@ -428,9 +483,51 @@ export const ProductsPage: React.FC = () => {
     try {
       await api.delete(`/products/${p.id}`);
       toast('Product Deleted', `"${p.name}" moved to archive.`, 'success');
+      setSelectedIds((prev) => prev.filter((id) => id !== p.id));
       await refreshData();
     } catch (err) {
       toast('Delete Failed', getErrorMessage(err), 'error');
+    }
+  };
+
+  const handleBulkStatus = async (nextStatus: 'ACTIVE' | 'INACTIVE') => {
+    if (selectedIds.length === 0) return;
+    setSaving(true);
+    try {
+      await Promise.all(selectedIds.map((id) => api.put(`/products/${id}`, {status: nextStatus})));
+      toast(
+        'Bulk Status Updated',
+        `Updated ${selectedIds.length} product(s) to ${nextStatus}.`,
+        'success'
+      );
+      setSelectedIds([]);
+      await refreshData();
+    } catch (err) {
+      toast('Bulk Update Failed', getErrorMessage(err), 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleBulkDelete = async () => {
+    if (selectedIds.length === 0) return;
+    const ok = await confirm({
+      title: 'Bulk Delete Products',
+      message: `Archive ${selectedIds.length} selected product(s)? Historical sales and audit trails remain intact.`,
+      confirmLabel: 'Delete Selected',
+      variant: 'danger',
+    });
+    if (!ok) return;
+    setSaving(true);
+    try {
+      await Promise.all(selectedIds.map((id) => api.delete(`/products/${id}`)));
+      toast('Products Archived', `Removed ${selectedIds.length} product(s).`, 'success');
+      setSelectedIds([]);
+      await refreshData();
+    } catch (err) {
+      toast('Bulk Delete Failed', getErrorMessage(err), 'error');
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -447,10 +544,7 @@ export const ProductsPage: React.FC = () => {
     try {
       const res = await api.post<{imported: number; skippedDuplicates?: number}>(
         '/products/import',
-        {
-          items: importRows,
-          branchId: defaultBranchId,
-        }
+        {items: importRows, branchId: defaultBranchId}
       );
       const skippedNote = res.data.skippedDuplicates
         ? ` (${res.data.skippedDuplicates} duplicate SKU/barcode rows skipped)`
@@ -470,117 +564,225 @@ export const ProductsPage: React.FC = () => {
     }
   };
 
-  const exportRows = filtered.map((p) => ({
+  const visiblePageIds = pagination.paginatedItems.map((p) => p.id);
+  const allVisibleSelected =
+    visiblePageIds.length > 0 && visiblePageIds.every((id) => selectedIds.includes(id));
+
+  const toggleSelectAllVisible = () => {
+    if (allVisibleSelected) {
+      setSelectedIds((prev) => prev.filter((id) => !visiblePageIds.includes(id)));
+    } else {
+      setSelectedIds((prev) => Array.from(new Set([...prev, ...visiblePageIds])));
+    }
+  };
+
+  const exportSource =
+    selectedIds.length > 0
+      ? filtered.filter((p) => selectedIds.includes(p.id))
+      : sortedItems;
+
+  const exportRows = exportSource.map((p) => ({
     sku: p.sku,
     barcode: p.barcode,
     name: p.name,
     category: categories.find((c) => c.id === p.categoryId)?.name || '—',
+    branch: getBranchLabel(p),
     variant: p.variant || '—',
     unit: p.unit,
     costPrice: p.costPrice,
     sellingPrice: p.sellingPrice,
     reorderLevel: p.reorderLevel,
     currentQty: getScopedQty(p),
+    status: p.status,
   }));
 
   return (
     <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div className="flex-1 min-w-[260px]">
-          <h1
-            className="text-2xl font-bold tracking-tight"
-            style={{color: 'var(--brand-primary)'}}
-          >
-            Product Catalog & Barcode Registry
-          </h1>
-          <p className="text-xs sm:text-sm text-black dark:text-white mt-1">
-            Sellable products prepared by recipes and direct-sale products selected from Available Raw Materials. Raw material stocks remain separated in Purchases &amp; Raw Materials.
-          </p>
-        </div>
+      <ErpPageHeader
+        title="Product Catalog & Barcode Registry"
+        subtitle="Manage sellable menu items, direct-sale retail SKUs, pricing, reorder thresholds, and barcode labels."
+        actions={
+          <>
+            {can('products', 'create') && (
+              <>
+                <button
+                  type="button"
+                  onClick={openCreate}
+                  style={{backgroundColor: 'var(--brand-btn)'}}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-[10px] text-xs sm:text-sm font-semibold text-white hover:opacity-95 whitespace-nowrap shadow-xs"
+                >
+                  <Plus className="w-4 h-4" />
+                  Add Product
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setImportModalOpen(true)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-[10px] text-xs font-semibold border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 hover:border-[var(--brand-primary)] whitespace-nowrap"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  Import Excel
+                </button>
+              </>
+            )}
+            <ExportToolbar
+              filename="guansa-products"
+              title="Product Catalog"
+              columns={[
+                {header: 'SKU', key: 'sku'},
+                {header: 'Barcode', key: 'barcode'},
+                {header: 'Product', key: 'name'},
+                {header: 'Category', key: 'category'},
+                {header: 'Branch', key: 'branch'},
+                {header: 'Cost', key: 'costPrice'},
+                {header: 'Selling', key: 'sellingPrice'},
+                {header: 'Stock', key: 'currentQty'},
+                {header: 'Reorder', key: 'reorderLevel'},
+                {header: 'Status', key: 'status'},
+              ]}
+              rows={exportRows}
+              label={selectedIds.length > 0 ? `Export (${selectedIds.length})` : 'Export'}
+            />
+          </>
+        }
+      />
 
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
-          {can('products', 'create') && (
-            <>
-              <button
-                type="button"
-                onClick={openCreate}
-                style={{backgroundColor: 'var(--brand-btn)'}}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold text-white hover:opacity-95 whitespace-nowrap"
-              >
-                <Plus className="w-4 h-4" />
-                Add Product
-              </button>
-              <button
-                type="button"
-                onClick={() => setImportModalOpen(true)}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium border border-[var(--brand-primary)] bg-white dark:bg-slate-900 text-black dark:text-white hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
-              >
-                <Upload className="w-3.5 h-3.5" />
-                Import Excel
-              </button>
-            </>
-          )}
-          <ExportToolbar
-            filename="guansa-products"
-            title="Product Catalog"
-            columns={[
-              {header: 'SKU', key: 'sku'},
-              {header: 'Barcode', key: 'barcode'},
-              {header: 'Name', key: 'name'},
-              {header: 'Category', key: 'category'},
-              {header: 'Unit', key: 'unit'},
-              {header: 'Cost', key: 'costPrice'},
-              {header: 'Selling', key: 'sellingPrice'},
-              {header: 'Qty', key: 'currentQty'},
-            ]}
-            rows={exportRows}
-          />
-        </div>
-      </div>
-
-      {/* Filters: Search + Category + Branch + Stock Status Dropdown (Right Side) */}
-      <div className="flex flex-wrap items-center gap-3 rounded-2xl border border-[var(--brand-primary)] bg-white dark:bg-slate-900 p-4">
-        <div className="relative flex-1 min-w-[220px]">
-          <Search className="w-4 h-4 text-black dark:text-white absolute left-3 top-2.5" />
-          <input
-            type="text"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search by product name, SKU, barcode, or variant..."
-            className="w-full pl-9 pr-3 py-2 text-xs sm:text-sm rounded-xl border border-[var(--brand-primary)] bg-white dark:bg-slate-800 text-black dark:text-white"
-          />
-        </div>
-        <select
-          aria-label="Filter by category"
-          value={catFilter}
-          onChange={(e) => setCatFilter(e.target.value)}
-          className="px-3 py-2 text-xs sm:text-sm rounded-xl border border-[var(--brand-primary)] bg-white dark:bg-slate-800 text-black dark:text-white"
-        >
-          <option value="ALL">All Product Categories</option>
-          {productCategories.map((c) => (
-            <option key={c.id} value={c.id}>
-              {c.name}
-            </option>
-          ))}
-        </select>
-        <BranchFilterSelect
-          value={branchFilter}
-          onChange={setBranchFilter}
-          ariaLabel="Filter product quantities by branch"
+      {/* Summary Cards */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
+        <ErpKpiCard
+          label="Total Products"
+          value={summary.total}
+          icon={Package}
+          tone="primary"
+          subtitle="Click to view all"
+          active={stockFilter === 'ALL'}
+          onClick={() => setStockFilter('ALL')}
         />
-        <select
-          aria-label="Filter by stock status"
-          value={stockFilter}
-          onChange={(e) => setStockFilter(e.target.value as 'ALL' | 'LOW' | 'OUT')}
-          className="px-3 py-2 text-xs sm:text-sm rounded-xl border border-[var(--brand-primary)] bg-white dark:bg-slate-800 text-black dark:text-white font-medium"
-        >
-          <option value="ALL">All Stock</option>
-          <option value="LOW">Low Stock</option>
-          <option value="OUT">Out of Stock</option>
-        </select>
+        <ErpKpiCard
+          label="Active Products"
+          value={summary.active}
+          icon={CheckCircle2}
+          tone="success"
+          subtitle="Enabled for catalog & POS"
+          active={stockFilter === 'ACTIVE_STATUS'}
+          onClick={() => setStockFilter('ACTIVE_STATUS')}
+        />
+        <ErpKpiCard
+          label="Low Stock Products"
+          value={summary.low}
+          icon={AlertTriangle}
+          tone="warning"
+          subtitle="At or below reorder level"
+          active={stockFilter === 'LOW'}
+          onClick={() => setStockFilter('LOW')}
+        />
+        <ErpKpiCard
+          label="Out Of Stock Products"
+          value={summary.out}
+          icon={XCircle}
+          tone="danger"
+          subtitle="Requires production or GRN"
+          active={stockFilter === 'OUT'}
+          onClick={() => setStockFilter('OUT')}
+        />
       </div>
 
-      {/* Pagination Bar above table (right-aligned, hidden when 0 records) */}
+      {/* Filters & Bulk Actions Bar */}
+      <div className="rounded-[10px] border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 space-y-3 shadow-2xs">
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="relative flex-1 min-w-[220px]">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search by product name, SKU, barcode, or variant..."
+              className="w-full pl-9 pr-3 py-2 text-xs sm:text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 text-slate-900 dark:text-white focus:bg-white dark:focus:bg-slate-900 focus:outline-none focus:border-[var(--brand-primary)]"
+            />
+          </div>
+          <select
+            aria-label="Filter by category"
+            value={catFilter}
+            onChange={(e) => setCatFilter(e.target.value)}
+            className="px-3 py-2 text-xs sm:text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white"
+          >
+            <option value="ALL">All Product Categories</option>
+            {productCategories.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.name}
+              </option>
+            ))}
+          </select>
+          <BranchFilterSelect
+            value={branchFilter}
+            onChange={setBranchFilter}
+            ariaLabel="Filter product quantities by branch"
+          />
+          <select
+            aria-label="Filter by stock status"
+            value={stockFilter}
+            onChange={(e) =>
+              setStockFilter(
+                e.target.value as 'ALL' | 'ACTIVE_STATUS' | 'LOW' | 'OUT' | 'OVERRIDE'
+              )
+            }
+            className="px-3 py-2 text-xs sm:text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white font-medium"
+          >
+            <option value="ALL">All Stock Statuses</option>
+            <option value="ACTIVE_STATUS">Active Status</option>
+            <option value="LOW">Low Stock</option>
+            <option value="OUT">Out of Stock</option>
+            <option value="OVERRIDE">Override Products ({overrideProductIds.size})</option>
+          </select>
+        </div>
+
+        {selectedIds.length > 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg bg-blue-50/70 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800 text-xs">
+            <span className="font-semibold text-[#2563EB] dark:text-blue-300">
+              {selectedIds.length} product(s) selected
+            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              {can('products', 'update') && (
+                <>
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => void handleBulkStatus('ACTIVE')}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-emerald-300 bg-white dark:bg-slate-900 text-emerald-700 dark:text-emerald-300 font-semibold hover:bg-emerald-50"
+                  >
+                    <Power className="w-3 h-3" /> Set Active
+                  </button>
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => void handleBulkStatus('INACTIVE')}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-amber-300 bg-white dark:bg-slate-900 text-amber-700 dark:text-amber-300 font-semibold hover:bg-amber-50"
+                  >
+                    <Power className="w-3 h-3" /> Set Inactive
+                  </button>
+                </>
+              )}
+              {can('products', 'delete') && (
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => void handleBulkDelete()}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-red-300 bg-white dark:bg-slate-900 text-[#EF4444] font-semibold hover:bg-red-50"
+                >
+                  <Trash2 className="w-3 h-3" /> Delete Selected
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setSelectedIds([])}
+                className="px-2.5 py-1 rounded-md text-slate-600 dark:text-slate-300 hover:underline"
+              >
+                Clear
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+
       <TablePaginationBar
         totalItems={pagination.totalItems}
         startRecord={pagination.startRecord}
@@ -592,96 +794,137 @@ export const ProductsPage: React.FC = () => {
         onPageChange={pagination.setCurrentPage}
       />
 
-      {/* Product Table */}
-      <div className="rounded-2xl border border-[var(--brand-primary)] bg-white dark:bg-slate-900 overflow-x-auto">
-        <table className="w-full text-left border-collapse">
+      {/* Enterprise Product Table */}
+      <div className="erp-table-wrap overflow-x-auto max-h-[68vh]">
+        <table className="erp-table">
           <thead>
-            <tr className="border-b border-[var(--brand-primary)]/30 text-xs font-semibold text-black dark:text-white">
-              <th className="py-3.5 px-4">Product</th>
-              <th className="py-3.5 px-4">SKU / Barcode</th>
-              <th className="py-3.5 px-4">Category</th>
-              <th className="py-3.5 px-4 text-right">Cost ({currency})</th>
-              <th className="py-3.5 px-4 text-right">Selling ({currency})</th>
-              <th className="py-3.5 px-4 text-right">
-                {branchFilter === 'ALL' ? 'Qty' : 'Branch Qty'}
+            <tr>
+              <th className="w-10 text-center">
+                <input
+                  type="checkbox"
+                  aria-label="Select all visible products"
+                  checked={allVisibleSelected}
+                  onChange={toggleSelectAllVisible}
+                  className="rounded border-slate-300"
+                />
               </th>
-              <th className="py-3.5 px-4 text-right">Reorder</th>
-              <th className="py-3.5 px-4 text-right">Actions</th>
+              <SortableTh label="Product" sortKey="name" sort={sort} onSort={toggleSort} />
+              <SortableTh label="SKU" sortKey="sku" sort={sort} onSort={toggleSort} />
+              <SortableTh label="Barcode" sortKey="barcode" sort={sort} onSort={toggleSort} />
+              <SortableTh label="Category" sortKey="category" sort={sort} onSort={toggleSort} />
+              <SortableTh label="Branch" sortKey="branch" sort={sort} onSort={toggleSort} />
+              <SortableTh label={`Cost (${currency})`} sortKey="costPrice" sort={sort} onSort={toggleSort} align="right" />
+              <SortableTh label={`Selling (${currency})`} sortKey="sellingPrice" sort={sort} onSort={toggleSort} align="right" />
+              <SortableTh label="Stock" sortKey="qty" sort={sort} onSort={toggleSort} align="right" />
+              <SortableTh label="Reorder Level" sortKey="reorderLevel" sort={sort} onSort={toggleSort} align="right" />
+              <SortableTh label="Status" sortKey="status" sort={sort} onSort={toggleSort} />
+              <th className="text-right">Actions</th>
             </tr>
           </thead>
-          <tbody className="divide-y divide-[var(--brand-primary)]/20 text-sm">
+          <tbody>
             {pagination.paginatedItems.map((p) => {
               const cat = categories.find((c) => c.id === p.categoryId);
               const qty = getScopedQty(p);
               const isOut = qty <= 0;
               const isLow = !isOut && qty <= p.reorderLevel;
+              const checked = selectedIds.includes(p.id);
 
               return (
-                <tr
-                  key={p.id}
-                  className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40"
-                >
-                  <td className="py-3 px-4">
-                    <div className="flex items-center gap-3">
+                <tr key={p.id}>
+                  <td className="text-center">
+                    <input
+                      type="checkbox"
+                      aria-label={`Select ${p.name}`}
+                      checked={checked}
+                      onChange={() =>
+                        setSelectedIds((prev) =>
+                          prev.includes(p.id) ? prev.filter((id) => id !== p.id) : [...prev, p.id]
+                        )
+                      }
+                      className="rounded border-slate-300"
+                    />
+                  </td>
+                  <td>
+                    <div className="flex items-center gap-2.5 min-w-[180px]">
                       {p.imageUrl ? (
                         <img
                           src={p.imageUrl}
                           alt={p.name}
-                          className="w-9 h-9 rounded-lg object-cover border border-[var(--brand-primary)] shrink-0"
+                          className="w-9 h-9 rounded-lg object-cover border border-slate-200 dark:border-slate-700 shrink-0"
                         />
                       ) : (
-                        <div className="w-9 h-9 rounded-lg border border-[var(--brand-primary)]/40 bg-white dark:bg-slate-800 flex items-center justify-center shrink-0">
-                          <Package className="w-4 h-4" style={{color: 'var(--brand-primary)'}} />
+                        <div className="w-9 h-9 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 flex items-center justify-center shrink-0">
+                          <Package className="w-4 h-4 text-[#2563EB]" />
                         </div>
                       )}
                       <div className="min-w-0">
-                        <p className="font-semibold text-black dark:text-white truncate">
+                        <p className="font-semibold text-slate-900 dark:text-white truncate">
                           {p.name}
                         </p>
-                        <p className="text-[11px] text-black dark:text-white truncate">
-                          {p.variant || 'Standard'} · {p.unit}
-                          {p.allowDirectSale
-                            ? ' · Direct POS Sale'
-                            : p.isFinishedGood
-                            ? ' · Recipe Menu Item'
-                            : ' · Raw Material'}
+                        <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                          {p.variant || 'Standard'} · {p.unit} ·{' '}
+                          {p.allowDirectSale ? 'Direct POS' : p.isFinishedGood ? 'Recipe Menu' : 'Raw'}
                         </p>
                       </div>
                     </div>
                   </td>
-                  <td className="py-3 px-4 font-mono text-xs text-black dark:text-white">
-                    <div>{p.sku}</div>
-                    <div className="text-[11px] text-black dark:text-white">{p.barcode}</div>
+                  <td className="font-mono text-xs text-slate-700 dark:text-slate-200 whitespace-nowrap">
+                    {p.sku}
                   </td>
-                  <td className="py-3 px-4 text-xs text-black dark:text-white">
+                  <td>
+                    <button
+                      type="button"
+                      onClick={() => setLabelProduct(p)}
+                      className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 hover:border-[var(--brand-primary)] font-mono text-xs text-slate-700 dark:text-slate-200"
+                      title="Preview Barcode & QR Label"
+                    >
+                      <Barcode className="w-3.5 h-3.5 text-[#2563EB]" />
+                      <span>{p.barcode}</span>
+                    </button>
+                  </td>
+                  <td className="text-slate-700 dark:text-slate-200 whitespace-nowrap">
                     {cat?.name || '—'}
                   </td>
-                  <td className="py-3 px-4 text-right font-mono tabular-nums text-xs text-black dark:text-white">
+                  <td className="text-xs text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                    {getBranchLabel(p)}
+                  </td>
+                  <td className="text-right font-mono tabular-nums text-slate-700 dark:text-slate-200">
                     {p.costPrice.toLocaleString()}
                   </td>
-                  <td className="py-3 px-4 text-right font-mono tabular-nums text-xs font-semibold text-black dark:text-white">
+                  <td className="text-right font-mono tabular-nums font-semibold text-slate-900 dark:text-white">
                     {p.sellingPrice.toLocaleString()}
                   </td>
-                  <td
-                    className={`py-3 px-4 text-right font-mono tabular-nums text-xs font-bold ${
-                      isOut
-                        ? 'text-red-600 dark:text-red-400'
-                        : isLow
-                        ? 'text-amber-600 dark:text-amber-400'
-                        : 'text-emerald-600 dark:text-emerald-400'
-                    }`}
-                  >
-                    {qty} {p.unit}
+                  <td className="text-right whitespace-nowrap">
+                    <div className="inline-flex items-center gap-2">
+                      <span className="font-mono tabular-nums font-bold text-slate-900 dark:text-white">
+                        {qty} {p.unit}
+                      </span>
+                      <ErpStatusBadge
+                        label={isOut ? 'Out' : isLow ? 'Low' : 'In Stock'}
+                        tone={isOut ? 'danger' : isLow ? 'warning' : 'success'}
+                      />
+                    </div>
                   </td>
-                  <td className="py-3 px-4 text-right font-mono tabular-nums text-xs text-black dark:text-white">
+                  <td className="text-right font-mono tabular-nums text-slate-600 dark:text-slate-300">
                     {p.reorderLevel}
                   </td>
-                  <td className="py-3 px-4 text-right whitespace-nowrap">
+                  <td>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <ErpStatusBadge
+                        label={p.status}
+                        tone={p.status === 'ACTIVE' ? 'success' : 'neutral'}
+                      />
+                      {overrideProductIds.has(p.id) && (
+                        <ErpStatusBadge label="Manual Override" tone="warning" />
+                      )}
+                    </div>
+                  </td>
+                  <td className="text-right whitespace-nowrap">
                     <div className="inline-flex items-center gap-1">
                       <button
                         type="button"
                         onClick={() => setLabelProduct(p)}
-                        className="p-1.5 rounded-lg text-black dark:text-white hover:bg-slate-100 dark:hover:bg-slate-800"
+                        className="p-1.5 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-[#2563EB]"
                         title="View Barcode & QR Label"
                       >
                         <QrCode className="w-4 h-4" />
@@ -690,7 +933,7 @@ export const ProductsPage: React.FC = () => {
                         <button
                           type="button"
                           onClick={() => openEdit(p)}
-                          className="p-1.5 rounded-lg text-black dark:text-white hover:bg-slate-100 dark:hover:bg-slate-800"
+                          className="p-1.5 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-[#2563EB]"
                           title="Edit product"
                         >
                           <Edit2 className="w-4 h-4" />
@@ -700,7 +943,7 @@ export const ProductsPage: React.FC = () => {
                         <button
                           type="button"
                           onClick={() => void handleSoftDelete(p)}
-                          className="p-1.5 rounded-lg text-black dark:text-white hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40"
+                          className="p-1.5 rounded-lg text-slate-600 dark:text-slate-300 hover:text-[#EF4444] hover:bg-red-50 dark:hover:bg-red-950/40"
                           title="Delete product"
                         >
                           <Trash2 className="w-4 h-4" />
@@ -713,8 +956,12 @@ export const ProductsPage: React.FC = () => {
             })}
             {filtered.length === 0 && (
               <tr>
-                <td colSpan={8} className="py-10 text-center text-xs text-black dark:text-white">
-                  No products found matching your search criteria.
+                <td colSpan={12}>
+                  <ErpEmptyState
+                    icon={Package}
+                    title="No products match your filters"
+                    description="Adjust search, category, branch, or stock status filters to display matching catalog items."
+                  />
                 </td>
               </tr>
             )}
@@ -733,7 +980,7 @@ export const ProductsPage: React.FC = () => {
         <form onSubmit={handleSave} className="space-y-4">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
-              <label className="block text-xs font-semibold text-black dark:text-white mb-1">
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                 Product Name (From Available Raw Materials)
               </label>
               <select
@@ -755,7 +1002,7 @@ export const ProductsPage: React.FC = () => {
                     setCostPrice(String(found.costPrice));
                   }
                 }}
-                className="w-full px-3 py-2 text-sm rounded-xl border border-[var(--brand-primary)] bg-white dark:bg-slate-800 text-black dark:text-white"
+                className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
               >
                 <option value="" disabled>
                   Select from Available Raw Materials...
@@ -791,20 +1038,20 @@ export const ProductsPage: React.FC = () => {
                 )}
               </select>
               {name && (
-                <p className="text-[11px] font-mono text-black/80 dark:text-white/80 mt-1">
+                <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400 mt-1">
                   Auto-inherited Cost Price: {Number(costPrice || 0).toLocaleString()} {currency} / {unit}
                 </p>
               )}
             </div>
             <div>
-              <label className="block text-xs font-semibold text-black dark:text-white mb-1">
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                 Product Category
               </label>
               <select
                 required
                 value={categoryId}
                 onChange={(e) => setCategoryId(e.target.value)}
-                className="w-full px-3 py-2 text-sm rounded-xl border border-[var(--brand-primary)] bg-white dark:bg-slate-800 text-black dark:text-white"
+                className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
               >
                 {productCategories.map((c) => (
                   <option key={c.id} value={c.id}>
@@ -820,7 +1067,7 @@ export const ProductsPage: React.FC = () => {
               </select>
             </div>
             <div>
-              <label className="block text-xs font-semibold text-black dark:text-white mb-1">
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                 SKU (Globally Unique)
               </label>
               <div className="flex gap-2">
@@ -829,29 +1076,27 @@ export const ProductsPage: React.FC = () => {
                   required
                   value={sku}
                   onChange={(e) => setSku(e.target.value)}
-                  className={`flex-1 px-3 py-2 text-sm font-mono rounded-xl border bg-white dark:bg-slate-800 text-black dark:text-white ${
-                    duplicateSkuProduct
-                      ? 'border-red-500'
-                      : 'border-[var(--brand-primary)]'
+                  className={`flex-1 px-3 py-2 text-sm font-mono rounded-lg border bg-white dark:bg-slate-800 ${
+                    duplicateSkuProduct ? 'border-[#EF4444]' : 'border-slate-300 dark:border-slate-700'
                   }`}
                 />
                 <button
                   type="button"
                   onClick={handleSuggestNextSku}
-                  className="px-3 py-2 text-xs rounded-xl border border-[var(--brand-primary)] text-black dark:text-white hover:bg-slate-100 dark:hover:bg-slate-800"
+                  className="px-3 py-2 text-xs rounded-lg border border-slate-300 dark:border-slate-700 hover:border-[var(--brand-primary)]"
                   title="Suggest next unique sequential SKU"
                 >
                   <RefreshCw className="w-4 h-4" />
                 </button>
               </div>
               {duplicateSkuProduct && (
-                <p className="text-[11px] text-red-600 dark:text-red-400 mt-1">
+                <p className="text-[11px] text-[#EF4444] mt-1">
                   Already used by "{duplicateSkuProduct.name}" across branches.
                 </p>
               )}
             </div>
             <div>
-              <label className="block text-xs font-semibold text-black dark:text-white mb-1">
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                 Barcode (EAN / Code128 — Globally Unique)
               </label>
               <div className="flex gap-2">
@@ -860,47 +1105,43 @@ export const ProductsPage: React.FC = () => {
                   required
                   value={barcode}
                   onChange={(e) => setBarcode(e.target.value)}
-                  className={`flex-1 px-3 py-2 text-sm font-mono rounded-xl border bg-white dark:bg-slate-800 text-black dark:text-white ${
-                    duplicateBarcodeProduct
-                      ? 'border-red-500'
-                      : 'border-[var(--brand-primary)]'
+                  className={`flex-1 px-3 py-2 text-sm font-mono rounded-lg border bg-white dark:bg-slate-800 ${
+                    duplicateBarcodeProduct ? 'border-[#EF4444]' : 'border-slate-300 dark:border-slate-700'
                   }`}
                 />
                 <button
                   type="button"
                   onClick={handleSuggestNextBarcode}
-                  className="px-3 py-2 text-xs rounded-xl border border-[var(--brand-primary)] text-black dark:text-white hover:bg-slate-100 dark:hover:bg-slate-800"
+                  className="px-3 py-2 text-xs rounded-lg border border-slate-300 dark:border-slate-700 hover:border-[var(--brand-primary)]"
                   title="Suggest next unique sequential barcode"
                 >
                   <Barcode className="w-4 h-4" />
                 </button>
               </div>
               {duplicateBarcodeProduct && (
-                <p className="text-[11px] text-red-600 dark:text-red-400 mt-1">
+                <p className="text-[11px] text-[#EF4444] mt-1">
                   Already used by "{duplicateBarcodeProduct.name}" ({duplicateBarcodeProduct.sku}) across branches.
                 </p>
               )}
             </div>
             <div>
-              <label className="block text-xs font-semibold text-black dark:text-white mb-1">
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                 Unit
               </label>
               <select
                 value={unit}
                 onChange={(e) => setUnit(e.target.value)}
-                className="w-full px-3 py-2 text-sm rounded-xl border border-[var(--brand-primary)] bg-white dark:bg-slate-800 text-black dark:text-white"
+                className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
               >
-                {['KG', 'Gram', 'Liter', 'ML', 'Cup', 'Piece', 'Bottle', 'Box', 'Pack'].map(
-                  (u) => (
-                    <option key={u} value={u}>
-                      {u}
-                    </option>
-                  )
-                )}
+                {['KG', 'Gram', 'Liter', 'ML', 'Cup', 'Piece', 'Bottle', 'Box', 'Pack'].map((u) => (
+                  <option key={u} value={u}>
+                    {u}
+                  </option>
+                ))}
               </select>
             </div>
             <div>
-              <label className="block text-xs font-semibold text-black dark:text-white mb-1">
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                 Variant (Optional)
               </label>
               <input
@@ -908,11 +1149,11 @@ export const ProductsPage: React.FC = () => {
                 value={variant}
                 onChange={(e) => setVariant(e.target.value)}
                 placeholder="e.g. 500ml, Fine Granulated, Large"
-                className="w-full px-3 py-2 text-sm rounded-xl border border-[var(--brand-primary)] bg-white dark:bg-slate-800 text-black dark:text-white"
+                className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-black dark:text-white mb-1">
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                 Selling Price ({currency})
               </label>
               <input
@@ -922,11 +1163,11 @@ export const ProductsPage: React.FC = () => {
                 required
                 value={sellingPrice}
                 onChange={(e) => setSellingPrice(e.target.value)}
-                className="w-full px-3 py-2 text-sm font-mono rounded-xl border border-[var(--brand-primary)] bg-white dark:bg-slate-800 text-black dark:text-white"
+                className="w-full px-3 py-2 text-sm font-mono rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-black dark:text-white mb-1">
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                 Reorder Level
               </label>
               <input
@@ -936,13 +1177,13 @@ export const ProductsPage: React.FC = () => {
                 required
                 value={reorderLevel}
                 onChange={(e) => setReorderLevel(e.target.value)}
-                className="w-full px-3 py-2 text-sm font-mono rounded-xl border border-[var(--brand-primary)] bg-white dark:bg-slate-800 text-black dark:text-white"
+                className="w-full px-3 py-2 text-sm font-mono rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
               />
             </div>
-            {!editing && (
+            {!editing ? (
               <>
                 <div>
-                  <label className="block text-xs font-semibold text-black dark:text-white mb-1">
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                     Opening Quantity
                   </label>
                   <input
@@ -951,20 +1192,20 @@ export const ProductsPage: React.FC = () => {
                     min="0"
                     value={currentQty}
                     onChange={(e) => setCurrentQty(e.target.value)}
-                    className="w-full px-3 py-2 text-sm font-mono rounded-xl border border-[var(--brand-primary)] bg-white dark:bg-slate-800 text-black dark:text-white"
+                    className="w-full px-3 py-2 text-sm font-mono rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
                   />
-                  <p className="text-[11px] opacity-75 text-black dark:text-white mt-1">
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
                     Leave 0 to await Inventory Officer receipt (Inventory &rarr; Receive Stock) before POS sales activate.
                   </p>
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-black dark:text-white mb-1">
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                     Initial Branch Store
                   </label>
                   <select
                     value={branchId}
                     onChange={(e) => setBranchId(e.target.value)}
-                    className="w-full px-3 py-2 text-sm rounded-xl border border-[var(--brand-primary)] bg-white dark:bg-slate-800 text-black dark:text-white"
+                    className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
                   >
                     {allowedBranches.map((b) => (
                       <option key={b.id} value={b.id}>
@@ -974,11 +1215,25 @@ export const ProductsPage: React.FC = () => {
                   </select>
                 </div>
               </>
+            ) : (
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  Product Status
+                </label>
+                <select
+                  value={status}
+                  onChange={(e) => setStatus(e.target.value as 'ACTIVE' | 'INACTIVE')}
+                  className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
+                >
+                  <option value="ACTIVE">ACTIVE</option>
+                  <option value="INACTIVE">INACTIVE</option>
+                </select>
+              </div>
             )}
           </div>
 
           <div className="flex flex-wrap items-center gap-5 pt-1">
-            <label className="inline-flex items-center gap-2 text-xs font-medium text-black dark:text-white cursor-pointer">
+            <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer">
               <input
                 type="checkbox"
                 checked={allowDirectSale}
@@ -988,18 +1243,18 @@ export const ProductsPage: React.FC = () => {
                 }}
                 className="rounded"
               />
-              Direct POS Sale (No Recipe Needed, e.g. Packed Water — sellable after Inventory receives stock)
+              Direct POS Sale (No Recipe Needed, e.g. Packed Water)
             </label>
-            <label className="inline-flex items-center gap-2 text-xs font-medium text-black dark:text-white cursor-pointer">
+            <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer">
               <input
                 type="checkbox"
                 checked={trackExpiry}
                 onChange={(e) => setTrackExpiry(e.target.checked)}
                 className="rounded"
               />
-              Track Batch & Expiry Dates
+              Track Batch &amp; Expiry Dates
             </label>
-            <label className="inline-flex items-center gap-2 text-xs font-medium text-black dark:text-white cursor-pointer">
+            <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer">
               <input
                 type="checkbox"
                 checked={isFinishedGood}
@@ -1011,11 +1266,11 @@ export const ProductsPage: React.FC = () => {
           </div>
 
           <div>
-            <label className="block text-xs font-semibold text-black dark:text-white mb-1">
+            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
               Product Image (Optional)
             </label>
             <div className="flex items-center gap-3">
-              <label className="inline-flex items-center gap-2 px-3 py-2 rounded-xl border border-[var(--brand-primary)] text-xs font-medium text-black dark:text-white cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800">
+              <label className="inline-flex items-center gap-2 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-medium cursor-pointer hover:border-[var(--brand-primary)]">
                 <ImagePlus className="w-4 h-4" />
                 Upload Image
                 <input
@@ -1029,17 +1284,17 @@ export const ProductsPage: React.FC = () => {
                 <img
                   src={imageUrl}
                   alt="Preview"
-                  className="w-10 h-10 rounded-lg object-cover border border-[var(--brand-primary)]"
+                  className="w-10 h-10 rounded-lg object-cover border border-slate-300 dark:border-slate-700"
                 />
               )}
             </div>
           </div>
 
-          <div className="flex justify-end gap-2 pt-3 border-t border-[var(--brand-primary)]/30">
+          <div className="flex justify-end gap-2 pt-3 border-t border-slate-200 dark:border-slate-800">
             <button
               type="button"
               onClick={() => setModalOpen(false)}
-              className="px-4 py-2 text-sm rounded-xl border border-[var(--brand-primary)] text-black dark:text-white"
+              className="px-4 py-2 text-sm rounded-[10px] border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200"
             >
               Cancel
             </button>
@@ -1047,7 +1302,7 @@ export const ProductsPage: React.FC = () => {
               type="submit"
               disabled={saving || Boolean(duplicateSkuProduct) || Boolean(duplicateBarcodeProduct)}
               style={{backgroundColor: 'var(--brand-btn)'}}
-              className="px-5 py-2 text-sm font-semibold rounded-xl text-white hover:opacity-95 disabled:opacity-50"
+              className="px-5 py-2 text-sm font-semibold rounded-[10px] text-white hover:opacity-95 disabled:opacity-50"
             >
               {saving ? 'Saving...' : editing ? 'Save Product' : 'Register Product'}
             </button>
@@ -1065,9 +1320,9 @@ export const ProductsPage: React.FC = () => {
       >
         {labelProduct && (
           <div className="space-y-4 text-center">
-            <div className="p-4 rounded-xl border border-[var(--brand-primary)] bg-white text-black space-y-3">
+            <div className="p-4 rounded-[10px] border border-slate-200 bg-white text-black space-y-3">
               <p className="text-sm font-bold text-black">{labelProduct.name}</p>
-              <p className="text-xs text-black">
+              <p className="text-xs text-slate-700">
                 SKU: {labelProduct.sku} · {labelProduct.sellingPrice.toLocaleString()} {currency} / {labelProduct.unit}
               </p>
               <div className="flex justify-center">
@@ -1089,7 +1344,7 @@ export const ProductsPage: React.FC = () => {
               type="button"
               onClick={() => handlePrintSingleLabel(labelProduct)}
               style={{backgroundColor: 'var(--brand-btn)'}}
-              className="inline-flex items-center gap-2 px-4 py-2 text-sm font-semibold text-white rounded-xl"
+              className="inline-flex items-center gap-2 px-4 py-2 text-sm font-semibold text-white rounded-[10px]"
             >
               <Printer className="w-4 h-4" /> Print Label
             </button>
@@ -1101,7 +1356,7 @@ export const ProductsPage: React.FC = () => {
       {printingLabelProduct &&
         createPortal(
           <div className="print-only-doc hidden print:block max-w-sm mx-auto text-black bg-white p-6">
-            <div className="p-4 rounded-xl border-2 border-[#0787F5] space-y-3 text-center">
+            <div className="p-4 rounded-[10px] border-2 border-[#2563EB] space-y-3 text-center">
               <p className="text-base font-bold text-black">{printingLabelProduct.name}</p>
               <p className="text-xs text-black font-mono">
                 SKU: {printingLabelProduct.sku} ·{' '}
@@ -1132,7 +1387,7 @@ export const ProductsPage: React.FC = () => {
         open={importModalOpen}
         onClose={() => setImportModalOpen(false)}
         title="Import Products via Excel / CSV"
-        subtitle="Upload an .xlsx or .csv file with columns: name, sku, barcode (optional, sequential unique auto-assigned), category, unit, costPrice, sellingPrice, reorderLevel, currentQty."
+        subtitle="Upload an .xlsx or .csv file with columns: name, sku, barcode (optional), category, unit, costPrice, sellingPrice, reorderLevel, currentQty."
         size="md"
       >
         <div className="space-y-4">
@@ -1140,10 +1395,10 @@ export const ProductsPage: React.FC = () => {
             type="file"
             accept=".xlsx,.xls,.csv"
             onChange={handleExcelFile}
-            className="block w-full text-xs text-black dark:text-white file:mr-3 file:py-2 file:px-4 file:rounded-xl file:border file:border-[var(--brand-primary)] file:text-xs file:font-semibold file:bg-white dark:file:bg-slate-800 file:text-black dark:file:text-white"
+            className="block w-full text-xs text-slate-700 dark:text-slate-200 file:mr-3 file:py-2 file:px-4 file:rounded-lg file:border file:border-slate-300 dark:file:border-slate-700 file:text-xs file:font-semibold file:bg-slate-50 dark:file:bg-slate-800 file:text-slate-900 dark:file:text-white"
           />
           {importRows.length > 0 && (
-            <div className="p-3 rounded-xl border border-[var(--brand-primary)] bg-white dark:bg-slate-800 text-xs text-black dark:text-white">
+            <div className="p-3 rounded-[10px] border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs">
               Parsed <strong>{importRows.length}</strong> product rows ready for import.
             </div>
           )}
@@ -1151,7 +1406,7 @@ export const ProductsPage: React.FC = () => {
             <button
               type="button"
               onClick={() => setImportModalOpen(false)}
-              className="px-4 py-2 text-sm rounded-xl border border-[var(--brand-primary)] text-black dark:text-white"
+              className="px-4 py-2 text-sm rounded-[10px] border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200"
             >
               Cancel
             </button>
@@ -1160,7 +1415,7 @@ export const ProductsPage: React.FC = () => {
               disabled={importRows.length === 0 || saving}
               onClick={handleRunImport}
               style={{backgroundColor: 'var(--brand-btn)'}}
-              className="px-4 py-2 text-sm font-semibold rounded-xl text-white disabled:opacity-50"
+              className="px-4 py-2 text-sm font-semibold rounded-[10px] text-white disabled:opacity-50"
             >
               {saving ? 'Importing...' : `Import ${importRows.length} Rows`}
             </button>

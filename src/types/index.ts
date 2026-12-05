@@ -173,7 +173,8 @@ export type MovementType =
   | 'TRANSFER_IN'
   | 'ALLOCATION_OUT'
   | 'ALLOCATION_RETURN'
-  | 'ALLOCATION_REVERSAL';
+  | 'ALLOCATION_REVERSAL'
+  | 'SALE_RETURN';
 
 export interface StockMovement {
   id: string;
@@ -257,6 +258,9 @@ export interface Purchase {
   rejectedBy?: string;
   rejectedAt?: string;
   rejectionReason?: string;
+  purchaseRequestId?: string;
+  purchaseRequestCode?: string;
+  purchaseRequestOrderedBy?: string;
   notes: string;
   attachmentName?: string;
   attachmentDataUrl?: string;
@@ -265,9 +269,113 @@ export interface Purchase {
   deletedAt: string | null;
 }
 
+export type PurchaseRequestStatus = 'PENDING' | 'ACCEPTED' | 'PURCHASED' | 'REJECTED';
+
+export interface PurchaseRequestItem {
+  id: string;
+  isNewMaterial?: boolean;
+  productId?: string;
+  materialName: string;
+  sku?: string;
+  categoryId: string;
+  categoryName?: string;
+  unit: string;
+  requestedQty: number;
+  accepted?: boolean;
+  acceptedQty?: number;
+  estimatedUnitPrice?: number;
+  notes?: string;
+}
+
+export interface PurchaseRequest {
+  id: string;
+  requestCode: string;
+  productId?: string;
+  materialName: string;
+  sku: string;
+  categoryId: string;
+  branchId: string;
+  requestedQty: number;
+  acceptedTotalQty?: number;
+  unit: string;
+  estimatedUnitPrice?: number;
+  items: PurchaseRequestItem[];
+  deliveryEndDate?: string;
+  acceptedDeliveryDate?: string;
+  notes: string;
+  reviewNotes?: string;
+  attachmentName?: string;
+  attachmentDataUrl?: string;
+  status: PurchaseRequestStatus;
+  requestedById: string;
+  requestedByName: string;
+  createdAt: string;
+  reviewedById?: string;
+  reviewedByName?: string;
+  reviewedAt?: string;
+  linkedPurchaseId?: string;
+  linkedGrnNumber?: string;
+  purchasedById?: string;
+  purchasedByName?: string;
+  purchasedAt?: string;
+  deletedAt: string | null;
+}
+
+export interface RecipeProductionEmptyMaterial {
+  ingredientId: string;
+  ingredientName: string;
+  neededQty: number;
+  availableQty: number;
+  shortageQty: number;
+  unit: string;
+}
+
+export interface RecipeProductionRecord {
+  id: string;
+  productionCode: string;
+  recipeId: string;
+  recipeName: string;
+  finishedProductId: string;
+  finishedProductName: string;
+  branchId: string;
+  batchesProduced: number;
+  unitsProduced: number;
+  outputUnit: string;
+  manualOverride: boolean;
+  emptyRawMaterials: RecipeProductionEmptyMaterial[];
+  warningMessage?: string;
+  actorId: string;
+  actorName: string;
+  createdAt: string;
+}
+
+export interface SaleReturnItem {
+  productId: string;
+  productName?: string;
+  quantity: number;
+  unitPrice: number;
+  unitCost: number;
+  refundAmount: number;
+}
+
+export interface SaleReturnRecord {
+  id: string;
+  returnCode: string;
+  items: SaleReturnItem[];
+  refundSubtotal: number;
+  refundTax: number;
+  refundAmount: number;
+  refundCogs: number;
+  reason: string;
+  returnedById: string;
+  returnedByName: string;
+  returnedAt: string;
+}
+
 export interface SaleItem {
   productId: string;
   quantity: number;
+  returnedQty?: number;
   unitPrice: number;
   unitCost: number;
   recipeUsed?: boolean;
@@ -303,6 +411,8 @@ export interface Sale {
   tax: number;
   totalAmount: number;
   totalCogs: number;
+  returnedAmount?: number;
+  returns?: SaleReturnRecord[];
   manualOverride: boolean;
   salesPersonId?: string;
   createdBy: string;
@@ -418,6 +528,8 @@ export interface AlertNotification {
     | 'LOW_STOCK'
     | 'OUT_OF_STOCK'
     | 'NEAR_EXPIRY'
+    | 'HIGH_STOCK_EXPIRY_WARNING'
+    | 'MANUAL_OVERRIDE_PRODUCTION'
     | 'FAILED_LOGIN'
     | 'PASSWORD_EXPIRY'
     | 'REORDER_TRIGGER'
@@ -427,6 +539,8 @@ export interface AlertNotification {
   message: string;
   productId?: string;
   branchId?: string;
+  batchId?: string;
+  lastNotifiedAt?: string;
   isRead: boolean;
   createdAt: string;
 }
@@ -480,6 +594,12 @@ export interface SystemConfig {
     backgroundColor: string;
     textColor: string;
     buttonColor: string;
+    headingColor?: string;
+    cardBorderColor?: string;
+    cardBorderDisplay?: 'hairline' | 'accent' | 'elevated';
+    cardBgColor?: string;
+    tableBorderColor?: string;
+    tableHeaderTextColor?: string;
     sidebarBgColor?: string;
     sidebarTextColor?: string;
   };
@@ -496,11 +616,34 @@ export interface SystemConfig {
     failedLoginAlerts?: boolean;
     passwordExpiryAlerts?: boolean;
     defaultReorderLevel?: number;
+    highStockExpiryAlerts?: boolean;
+    highStockExpiryThreshold?: number;
+    highStockExpiryIntervalDays?: number;
   };
   backup: {
     autoBackupEnabled: boolean;
     frequency: 'DAILY' | 'WEEKLY';
     lastBackupAt: string | null;
+  };
+  sales?: {
+    defaultVatRate: number;
+    allowPosDiscount: boolean;
+    maxDiscountPercent: number;
+    allowReturns: boolean;
+    requireReturnReason: boolean;
+    autoPrintReceipt: boolean;
+  };
+  purchases?: {
+    requireApprovalForGrn: boolean;
+    defaultLeadTimeDays: number;
+    autoSyncRecipeCostOnGrn: boolean;
+    allowPartialPrApproval: boolean;
+  };
+  recipes?: {
+    defaultMarkupPercent: number;
+    autoSuggestSellingPrice: boolean;
+    allowManualOverrideAlert: boolean;
+    defaultYieldUnit: string;
   };
 }
 
@@ -540,6 +683,8 @@ export interface AppDatabase {
   transfers: StockTransfer[];
   requisitions: StockRequisition[];
   allocations: SalesAllocation[];
+  purchaseRequests: PurchaseRequest[];
+  recipeProductions: RecipeProductionRecord[];
   auditLogs: AuditLog[];
   alerts: AlertNotification[];
   config: SystemConfig;

@@ -237,15 +237,32 @@ rolesUsersRouter.post('/users', requireAuth, requirePermission('users', 'create'
     return;
   }
   const db = getDb();
+  const normalizedUsername = String(username).trim().toLowerCase();
+  const normalizedEmail = String(email).trim().toLowerCase();
+  const normalizedPhone = normalizeEthiopianPhone(String(phone));
+
   if (
     db.users.some(
-      (u) =>
-        !u.deletedAt &&
-        (u.username.toLowerCase() === String(username).toLowerCase() ||
-          u.email.toLowerCase() === String(email).toLowerCase())
+      (u) => !u.deletedAt && u.username.trim().toLowerCase() === normalizedUsername
     )
   ) {
-    res.status(409).json({error: 'Username or email already exists'});
+    res.status(409).json({error: 'Username already exists. Please choose a unique username.'});
+    return;
+  }
+  if (
+    db.users.some(
+      (u) => !u.deletedAt && u.email.trim().toLowerCase() === normalizedEmail
+    )
+  ) {
+    res.status(409).json({error: 'Email address already exists. Each user must have a unique email.'});
+    return;
+  }
+  if (
+    db.users.some(
+      (u) => !u.deletedAt && normalizeEthiopianPhone(u.phone || '') === normalizedPhone
+    )
+  ) {
+    res.status(409).json({error: 'Phone number already exists. Each user must have a unique phone number.'});
     return;
   }
 
@@ -279,7 +296,7 @@ rolesUsersRouter.post('/users', requireAuth, requirePermission('users', 'create'
     fullName: String(fullName).trim(),
     username: String(username).trim(),
     email: String(email).trim(),
-    phone: normalizeEthiopianPhone(phone),
+    phone: normalizedPhone,
     passwordHash: bcrypt.hashSync(password, 10),
     roleId: String(roleId),
     branchId: primaryBranchId,
@@ -342,6 +359,35 @@ rolesUsersRouter.put('/users/:id', requireAuth, requirePermission('users', 'upda
   if (phone && !isValidEthiopianPhone(phone)) {
     res.status(400).json({error: 'Invalid Ethiopian phone number'});
     return;
+  }
+
+  if (email !== undefined && String(email).trim()) {
+    const nextEmailNorm = String(email).trim().toLowerCase();
+    if (
+      db.users.some(
+        (u) =>
+          !u.deletedAt &&
+          u.id !== user.id &&
+          u.email.trim().toLowerCase() === nextEmailNorm
+      )
+    ) {
+      res.status(409).json({error: 'Email address already exists. Each user must have a unique email.'});
+      return;
+    }
+  }
+  if (phone !== undefined && String(phone).trim()) {
+    const nextPhoneNorm = normalizeEthiopianPhone(String(phone));
+    if (
+      db.users.some(
+        (u) =>
+          !u.deletedAt &&
+          u.id !== user.id &&
+          normalizeEthiopianPhone(u.phone || '') === nextPhoneNorm
+      )
+    ) {
+      res.status(409).json({error: 'Phone number already exists. Each user must have a unique phone number.'});
+      return;
+    }
   }
 
   const changes: string[] = [];

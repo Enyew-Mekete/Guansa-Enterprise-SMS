@@ -2,13 +2,19 @@ import React, {useEffect, useMemo, useState} from 'react';
 import {createPortal, flushSync} from 'react-dom';
 import {Link} from 'react-router-dom';
 import {
+  BarChart3,
   ChefHat,
+  DollarSign,
   Edit2,
   Eye,
   Plus,
   Printer,
+  Receipt,
+  RotateCcw,
   Search,
+  ShoppingBag,
   Trash2,
+  TrendingUp,
   Upload,
   X,
 } from 'lucide-react';
@@ -16,17 +22,26 @@ import {useAuth} from '../context/AuthContext.tsx';
 import {useToast} from '../context/ToastContext.tsx';
 import {api, getErrorMessage} from '../lib/api.ts';
 import {parseExcelOrCsvFile, triggerPrint} from '../lib/exportUtils.ts';
-import type {DiscountType, Sale} from '../types/index.ts';
+import type {DiscountType, Sale, SaleReturnRecord} from '../types/index.ts';
 import {
   BranchFilterSelect,
   useBranchFilter,
 } from '../components/ui/BranchFilterSelect.tsx';
+import {
+  ErpEmptyState,
+  ErpKpiCard,
+  ErpPageHeader,
+  ErpStatusBadge,
+  SortableTh,
+  useSortableData,
+} from '../components/ui/ErpPrimitives.tsx';
 import {ExportToolbar} from '../components/ui/ExportToolbar.tsx';
 import {Modal} from '../components/ui/Modal.tsx';
 import {
   TablePaginationBar,
   useTablePagination,
 } from '../components/ui/TablePagination.tsx';
+import {SalesAnalyticsSection} from '../components/sales/SalesAnalyticsSection.tsx';
 
 type DateRangeMode = 'all' | 'daily' | 'weekly' | 'monthly' | 'custom';
 type SalesFilterBy = 'ALL' | 'CATEGORY' | 'DATE' | 'PRODUCT' | 'BRANCH' | 'PAYMENT';
@@ -60,10 +75,14 @@ export const SalesPage: React.FC = () => {
   const [rangeMode, setRangeMode] = useState<DateRangeMode>('all');
   const [customStart, setCustomStart] = useState('');
   const [customEnd, setCustomEnd] = useState('');
+  const [showAnalytics, setShowAnalytics] = useState(false);
 
   const [modalOpen, setModalOpen] = useState(false);
   const [editingSale, setEditingSale] = useState<Sale | null>(null);
   const [viewingSale, setViewingSale] = useState<Sale | null>(null);
+  const [returningSale, setReturningSale] = useState<Sale | null>(null);
+  const [returnQtys, setReturnQtys] = useState<Record<string, string>>({});
+  const [returnReason, setReturnReason] = useState('');
   const [printingSale, setPrintingSale] = useState<Sale | null>(null);
   const [importOpen, setImportOpen] = useState(false);
   const [importRows, setImportRows] = useState<Array<Record<string, unknown>>>([]);
@@ -244,7 +263,46 @@ export const SalesPage: React.FC = () => {
     customEnd,
   ]);
 
-  const pagination = useTablePagination(filtered);
+  const salesStats = useMemo(() => {
+    const todayStr = new Date().toISOString().slice(0, 10);
+    const monthStr = todayStr.slice(0, 7);
+    const scoped = sales.filter((s) =>
+      filterBy === 'BRANCH' && branchFilter !== 'ALL'
+        ? s.branchId === branchFilter
+        : hasAllBranches || effectiveAllowedBranchIds.has(s.branchId)
+    );
+    const todaySales = scoped
+      .filter((s) => s.createdAt.slice(0, 10) === todayStr)
+      .reduce((sum, s) => sum + Number(s.totalAmount || 0), 0);
+    const monthlySales = scoped
+      .filter((s) => s.createdAt.slice(0, 7) === monthStr)
+      .reduce((sum, s) => sum + Number(s.totalAmount || 0), 0);
+    const revenue = filtered.reduce((sum, s) => sum + Number(s.totalAmount || 0), 0);
+    const transactions = filtered.length;
+    return {
+      todaySales: Number(todaySales.toFixed(2)),
+      monthlySales: Number(monthlySales.toFixed(2)),
+      transactions,
+      revenue: Number(revenue.toFixed(2)),
+    };
+  }, [sales, filtered, filterBy, branchFilter, hasAllBranches, effectiveAllowedBranchIds]);
+
+  const salesAccessors = useMemo(
+    () => ({
+      invoice: (s: Sale) => s.invoiceNumber,
+      customer: (s: Sale) => s.customerName,
+      branch: (s: Sale) => branches.find((b) => b.id === s.branchId)?.code || s.branchId,
+      payment: (s: Sale) => s.paymentMethod,
+      discount: (s: Sale) => s.discountAmount ?? s.discount ?? 0,
+      total: (s: Sale) => s.totalAmount,
+      cogs: (s: Sale) => s.totalCogs,
+      actor: (s: Sale) => s.createdBy,
+      date: (s: Sale) => s.createdAt,
+    }),
+    [branches]
+  );
+  const salesSort = useSortableData(filtered, salesAccessors);
+  const pagination = useTablePagination(salesSort.sortedItems);
 
   const openCreate = () => {
     setEditingSale(null);
@@ -528,6 +586,78 @@ export const SalesPage: React.FC = () => {
     }
   };
 
+  const getReturnableNonRecipeLines = (s: Sale) => {
+    const byProd = new Map<
+      string,
+      {productId: string; soldQty: number; returnedQty: number; remainingQty: number; unitPrice: number}
+    >();
+    for (const item of s.items) {
+      if (item.recipeUsed) continue;
+      const existing = byProd.get(item.productId) || {
+        productId: item.productId,
+        soldQty: 0,
+        returnedQty: 0,
+        remainingQty: 0,
+        unitPrice: item.unitPrice,
+      };
+      existing.soldQty = Number((existing.soldQty + item.quantity).toFixed(4));
+      existing.returnedQty = Number((existing.returnedQty + (item.returnedQty || 0)).toFixed(4));
+      existing.remainingQty = Math.max(
+        0,
+        Number((existing.soldQty - existing.returnedQty).toFixed(4))
+      );
+      byProd.set(item.productId, existing);
+    }
+    return Array.from(byProd.values()).filter((row) => row.remainingQty > 0);
+  };
+
+  const openReturnModal = (s: Sale) => {
+    const returnable = getReturnableNonRecipeLines(s);
+    const initialMap: Record<string, string> = {};
+    for (const line of returnable) {
+      initialMap[line.productId] = '0';
+    }
+    setReturnQtys(initialMap);
+    setReturnReason('');
+    setReturningSale(s);
+  };
+
+  const handleReturnSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!returningSale) return;
+    const items = Object.entries(returnQtys)
+      .map(([pId, raw]) => ({productId: pId, quantity: Number(raw || 0)}))
+      .filter((it) => Number.isFinite(it.quantity) && it.quantity > 0);
+    if (items.length === 0) {
+      toast('Return Qty Required', 'Enter a positive quantity to return.', 'warning');
+      return;
+    }
+    setSaving(true);
+    try {
+      const res = await api.post<{sale: Sale; returnRecord: SaleReturnRecord}>(
+        `/sales/${returningSale.id}/return`,
+        {
+          items,
+          reason: returnReason.trim() || 'Bar / direct product return',
+        }
+      );
+      toast(
+        'Sale Return Recorded',
+        `${res.data.returnRecord.returnCode} processed (${res.data.returnRecord.refundAmount.toLocaleString()} ${currency} refunded & branch stock restored).`,
+        'success'
+      );
+      setReturningSale(null);
+      if (viewingSale?.id === returningSale.id) {
+        setViewingSale(res.data.sale);
+      }
+      await refreshData();
+    } catch (err) {
+      toast('Return Failed', getErrorMessage(err), 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const handleImportSales = async () => {
     if (importRows.length === 0) return;
     setSaving(true);
@@ -588,89 +718,149 @@ export const SalesPage: React.FC = () => {
 
   return (
     <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div className="flex-1 min-w-[260px]">
-          <h1
-            className="text-2xl font-bold tracking-tight"
-            style={{color: 'var(--brand-primary)'}}
-          >
-            Sales Orders & POS Checkout
-          </h1>
-          <p className="text-xs sm:text-sm text-black dark:text-white mt-1">
-            POS sales of recipe-configured menu items and received direct-sale products (e.g. Packed Water) with dual discount modes and automatic Products stock deduction.
-          </p>
-        </div>
+      <ErpPageHeader
+        title="Sales Orders & POS Checkout"
+        subtitle="Process POS orders for recipe-configured dishes and direct-sale products with dual discount modes, returns, and live revenue analytics."
+        badge={`${salesStats.transactions} Invoices`}
+        actions={
+          <>
+            <button
+              type="button"
+              onClick={() => setShowAnalytics((v) => !v)}
+              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-[10px] text-xs font-semibold border transition whitespace-nowrap ${
+                showAnalytics
+                  ? 'border-[var(--brand-primary)] bg-blue-50 dark:bg-blue-950/50 text-[#2563EB] dark:text-blue-300'
+                  : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200'
+              }`}
+            >
+              <BarChart3 className="w-3.5 h-3.5" />
+              {showAnalytics ? 'Hide Analytics' : 'Show Analytics'}
+            </button>
+            <button
+              type="button"
+              onClick={() => triggerPrint()}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-[10px] text-xs font-semibold border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
+            >
+              <Printer className="w-3.5 h-3.5" />
+              Print All
+            </button>
+            <ExportToolbar
+              filename="guansa-sales"
+              title="Sales Report"
+              columns={[
+                {header: 'Invoice', key: 'invoiceNumber'},
+                {header: 'Customer', key: 'customerName'},
+                {header: 'Product Category', key: 'productCategory'},
+                {header: 'Product Name', key: 'productName'},
+                {header: 'Branch', key: 'branch'},
+                {header: 'Payment', key: 'paymentMethod'},
+                {header: 'Subtotal', key: 'subtotal'},
+                {header: 'Discount Mode', key: 'discountType'},
+                {header: 'Discount Amt', key: 'discountAmount'},
+                {header: `Total (${currency})`, key: 'totalAmount'},
+                {header: 'COGS', key: 'totalCogs'},
+                {header: 'Date', key: 'date'},
+              ]}
+              rows={exportRows}
+            />
+            {can('sales', 'create') && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setImportOpen(true)}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-[10px] text-xs font-semibold border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  Import POS
+                </button>
+                <button
+                  type="button"
+                  onClick={openCreate}
+                  style={{backgroundColor: 'var(--brand-btn)'}}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-[10px] text-sm font-semibold text-white hover:opacity-95 whitespace-nowrap shadow-xs"
+                >
+                  <Plus className="w-4 h-4" />
+                  New Sale / POS
+                </button>
+              </>
+            )}
+          </>
+        }
+      />
 
-        <div className="flex flex-wrap items-center gap-2 shrink-0 no-print">
-          {can('sales', 'create') && (
-            <>
-              <button
-                type="button"
-                onClick={openCreate}
-                style={{backgroundColor: 'var(--brand-btn)'}}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold text-white hover:opacity-95 whitespace-nowrap"
-              >
-                <Plus className="w-4 h-4" />
-                New Sale / POS
-              </button>
-              <button
-                type="button"
-                onClick={() => setImportOpen(true)}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium border border-[var(--brand-primary)] bg-white dark:bg-slate-900 text-black dark:text-white hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
-              >
-                <Upload className="w-3.5 h-3.5" />
-                Import POS
-              </button>
-            </>
-          )}
-          <button
-            type="button"
-            onClick={() => triggerPrint()}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium border border-[var(--brand-primary)] bg-white dark:bg-slate-900 text-black dark:text-white hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
-          >
-            <Printer className="w-3.5 h-3.5" />
-            Print All Sales
-          </button>
-          <ExportToolbar
-            filename="guansa-sales"
-            title="Sales Report"
-            columns={[
-              {header: 'Invoice', key: 'invoiceNumber'},
-              {header: 'Customer', key: 'customerName'},
-              {header: 'Product Category', key: 'productCategory'},
-              {header: 'Product Name', key: 'productName'},
-              {header: 'Branch', key: 'branch'},
-              {header: 'Payment', key: 'paymentMethod'},
-              {header: 'Subtotal', key: 'subtotal'},
-              {header: 'Discount Mode', key: 'discountType'},
-              {header: 'Discount Amt', key: 'discountAmount'},
-              {header: `Total (${currency})`, key: 'totalAmount'},
-              {header: 'COGS', key: 'totalCogs'},
-              {header: 'Date', key: 'date'},
-            ]}
-            rows={exportRows}
-          />
-        </div>
+      {/* 4 Sales Summary KPI Cards */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5 no-print">
+        <ErpKpiCard
+          label="Today's Sales"
+          value={`${salesStats.todaySales.toLocaleString()} ${currency}`}
+          icon={TrendingUp}
+          tone="success"
+          subtitle="Gross receipts recorded today"
+          active={filterBy === 'DATE' && rangeMode === 'daily'}
+          onClick={() => {
+            setFilterBy('DATE');
+            setRangeMode((prev) => (prev === 'daily' ? 'all' : 'daily'));
+          }}
+        />
+        <ErpKpiCard
+          label="Monthly Sales"
+          value={`${salesStats.monthlySales.toLocaleString()} ${currency}`}
+          icon={DollarSign}
+          tone="primary"
+          subtitle="Current calendar month revenue"
+          active={filterBy === 'DATE' && rangeMode === 'monthly'}
+          onClick={() => {
+            setFilterBy('DATE');
+            setRangeMode((prev) => (prev === 'monthly' ? 'all' : 'monthly'));
+          }}
+        />
+        <ErpKpiCard
+          label="Transactions"
+          value={salesStats.transactions}
+          icon={Receipt}
+          tone="neutral"
+          subtitle="Filtered POS invoices"
+        />
+        <ErpKpiCard
+          label="Revenue"
+          value={`${salesStats.revenue.toLocaleString()} ${currency}`}
+          icon={ShoppingBag}
+          tone="primary"
+          subtitle="Total across filtered orders"
+        />
       </div>
 
+      {/* 4 Sales Analytics Charts */}
+      {showAnalytics && (
+        <div className="no-print">
+          <SalesAnalyticsSection
+            sales={filtered}
+            products={products}
+            categories={categories}
+            branches={branches}
+            currency={currency}
+          />
+        </div>
+      )}
+
       {/* Filter Bar with Filter by Dropdown & Contextual Sub-Filter */}
-      <div className="rounded-2xl border border-[var(--brand-primary)] bg-white dark:bg-slate-900 p-4 space-y-3 no-print">
+      <div className="erp-card p-3.5 space-y-3 no-print">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="relative flex-1 min-w-[220px] max-w-sm">
-            <Search className="w-4 h-4 text-black dark:text-white absolute left-3 top-2.5" />
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
             <input
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Search invoice #, customer, SKU, barcode..."
-              className="w-full pl-9 pr-3 py-2 text-xs sm:text-sm rounded-xl border border-[var(--brand-primary)] bg-white dark:bg-slate-800 text-black dark:text-white"
+              className="w-full pl-9 pr-3 py-2 text-xs sm:text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[var(--brand-primary)]/30 focus:border-[var(--brand-primary)]"
             />
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
             <label
               htmlFor="sales-filter-by"
-              className="text-xs font-semibold text-black dark:text-white"
+              className="text-xs font-semibold text-slate-600 dark:text-slate-300"
             >
               Filter by
             </label>
@@ -691,7 +881,7 @@ export const SalesPage: React.FC = () => {
                   setCustomEnd('');
                 }
               }}
-              className="px-3 py-2 text-xs sm:text-sm rounded-xl border border-[var(--brand-primary)] bg-white dark:bg-slate-800 text-black dark:text-white font-medium"
+              className="px-3 py-2 text-xs sm:text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white font-medium"
             >
               <option value="ALL">All Sales</option>
               <option value="CATEGORY">Category</option>
@@ -704,15 +894,15 @@ export const SalesPage: React.FC = () => {
         </div>
 
         {filterBy !== 'ALL' && (
-          <div className="pt-3 border-t border-[var(--brand-primary)]/20 flex flex-wrap items-center justify-end gap-3">
+          <div className="pt-3 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-end gap-3">
             {filterBy === 'CATEGORY' && (
               <div className="flex items-center gap-2">
-                <span className="text-xs font-medium text-black dark:text-white">Category:</span>
+                <span className="text-xs font-medium text-slate-600 dark:text-slate-300">Category:</span>
                 <select
                   aria-label="Select Category"
                   value={categoryFilter}
                   onChange={(e) => setCategoryFilter(e.target.value)}
-                  className="px-3 py-1.5 text-xs sm:text-sm rounded-xl border border-[var(--brand-primary)] bg-white dark:bg-slate-800 text-black dark:text-white"
+                  className="px-3 py-1.5 text-xs sm:text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white"
                 >
                   <option value="ALL">All Product Categories</option>
                   {productCategories.map((c) => (
@@ -726,12 +916,12 @@ export const SalesPage: React.FC = () => {
 
             {filterBy === 'PRODUCT' && (
               <div className="flex items-center gap-2">
-                <span className="text-xs font-medium text-black dark:text-white">Product:</span>
+                <span className="text-xs font-medium text-slate-600 dark:text-slate-300">Product:</span>
                 <select
                   aria-label="Select Product"
                   value={productFilter}
                   onChange={(e) => setProductFilter(e.target.value)}
-                  className="px-3 py-1.5 text-xs sm:text-sm rounded-xl border border-[var(--brand-primary)] bg-white dark:bg-slate-800 text-black dark:text-white"
+                  className="px-3 py-1.5 text-xs sm:text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white"
                 >
                   <option value="ALL">All Products</option>
                   {filterProductsList.map((p) => (
@@ -745,14 +935,14 @@ export const SalesPage: React.FC = () => {
 
             {filterBy === 'BRANCH' && (
               <div className="flex items-center gap-2">
-                <span className="text-xs font-medium text-black dark:text-white">Branch:</span>
+                <span className="text-xs font-medium text-slate-600 dark:text-slate-300">Branch:</span>
                 <BranchFilterSelect value={branchFilter} onChange={setBranchFilter} />
               </div>
             )}
 
             {filterBy === 'PAYMENT' && (
               <div className="flex items-center gap-2">
-                <span className="text-xs font-medium text-black dark:text-white">Payment:</span>
+                <span className="text-xs font-medium text-slate-600 dark:text-slate-300">Payment:</span>
                 <select
                   aria-label="Select Payment Method"
                   value={paymentFilter}
@@ -761,7 +951,7 @@ export const SalesPage: React.FC = () => {
                       e.target.value as 'ALL' | 'CASH' | 'TELEBIRR' | 'BANK_TRANSFER' | 'CARD'
                     )
                   }
-                  className="px-3 py-1.5 text-xs sm:text-sm rounded-xl border border-[var(--brand-primary)] bg-white dark:bg-slate-800 text-black dark:text-white"
+                  className="px-3 py-1.5 text-xs sm:text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white"
                 >
                   <option value="ALL">All Payment Methods</option>
                   <option value="CASH">Cash</option>
@@ -774,12 +964,12 @@ export const SalesPage: React.FC = () => {
 
             {filterBy === 'DATE' && (
               <div className="flex flex-wrap items-center gap-2">
-                <span className="text-xs font-medium text-black dark:text-white">Date Range:</span>
+                <span className="text-xs font-medium text-slate-600 dark:text-slate-300">Date Range:</span>
                 <select
                   aria-label="Select Date Range"
                   value={rangeMode}
                   onChange={(e) => setRangeMode(e.target.value as DateRangeMode)}
-                  className="px-3 py-1.5 text-xs sm:text-sm rounded-xl border border-[var(--brand-primary)] bg-white dark:bg-slate-800 text-black dark:text-white"
+                  className="px-3 py-1.5 text-xs sm:text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white"
                 >
                   <option value="all">All Dates</option>
                   <option value="daily">Today (Daily)</option>
@@ -789,19 +979,19 @@ export const SalesPage: React.FC = () => {
                 </select>
                 {rangeMode === 'custom' && (
                   <>
-                    <span className="text-xs font-medium text-black dark:text-white">From:</span>
+                    <span className="text-xs font-medium text-slate-600 dark:text-slate-300">From:</span>
                     <input
                       type="date"
                       value={customStart}
                       onChange={(e) => setCustomStart(e.target.value)}
-                      className="px-2.5 py-1.5 text-xs rounded-xl border border-[var(--brand-primary)] bg-white dark:bg-slate-800 text-black dark:text-white"
+                      className="px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white"
                     />
-                    <span className="text-xs font-medium text-black dark:text-white">To:</span>
+                    <span className="text-xs font-medium text-slate-600 dark:text-slate-300">To:</span>
                     <input
                       type="date"
                       value={customEnd}
                       onChange={(e) => setCustomEnd(e.target.value)}
-                      className="px-2.5 py-1.5 text-xs rounded-xl border border-[var(--brand-primary)] bg-white dark:bg-slate-800 text-black dark:text-white"
+                      className="px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white"
                     />
                   </>
                 )}
@@ -824,81 +1014,111 @@ export const SalesPage: React.FC = () => {
       />
 
       {/* Sales Table */}
-      <div className="rounded-2xl border border-[var(--brand-primary)] bg-white dark:bg-slate-900 overflow-x-auto">
-        <table className="w-full text-left border-collapse">
+      <div className="erp-card overflow-hidden">
+        <div className="erp-table-wrap">
+          <table className="erp-table">
           <thead>
-            <tr className="border-b border-[var(--brand-primary)]/30 text-xs font-semibold text-black dark:text-white">
-              <th className="py-3.5 px-4">Invoice #</th>
-              <th className="py-3.5 px-4">Customer</th>
-              <th className="py-3.5 px-4">Product Category</th>
-              <th className="py-3.5 px-4">Product Name</th>
-              <th className="py-3.5 px-4">Branch</th>
-              <th className="py-3.5 px-4">Payment</th>
-              <th className="py-3.5 px-4 text-right">Discount</th>
-              <th className="py-3.5 px-4 text-right">Total ({currency})</th>
-              <th className="py-3.5 px-4 text-right">COGS ({currency})</th>
-              <th className="py-3.5 px-4">Cashier / Seller</th>
-              <th className="py-3.5 px-4">Date</th>
-              <th className="py-3.5 px-4 text-right no-print">Actions</th>
+            <tr>
+              <SortableTh label="Invoice #" sortKey="invoice" sort={salesSort.sort} onSort={salesSort.toggleSort} />
+              <SortableTh label="Customer" sortKey="customer" sort={salesSort.sort} onSort={salesSort.toggleSort} />
+              <th className="sticky top-0 z-10 bg-slate-50 dark:bg-slate-800/95 border-b border-slate-200 dark:border-slate-700 px-3 py-2.5 text-xs font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-300">
+                Product Category
+              </th>
+              <th className="sticky top-0 z-10 bg-slate-50 dark:bg-slate-800/95 border-b border-slate-200 dark:border-slate-700 px-3 py-2.5 text-xs font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-300">
+                Product Name
+              </th>
+              <SortableTh label="Branch" sortKey="branch" sort={salesSort.sort} onSort={salesSort.toggleSort} />
+              <SortableTh label="Payment" sortKey="payment" sort={salesSort.sort} onSort={salesSort.toggleSort} />
+              <SortableTh label="Discount" sortKey="discount" sort={salesSort.sort} onSort={salesSort.toggleSort} align="right" />
+              <SortableTh label={`Total (${currency})`} sortKey="total" sort={salesSort.sort} onSort={salesSort.toggleSort} align="right" />
+              <SortableTh label={`COGS (${currency})`} sortKey="cogs" sort={salesSort.sort} onSort={salesSort.toggleSort} align="right" />
+              <SortableTh label="Cashier" sortKey="actor" sort={salesSort.sort} onSort={salesSort.toggleSort} />
+              <SortableTh label="Date" sortKey="date" sort={salesSort.sort} onSort={salesSort.toggleSort} />
+              <th className="sticky top-0 right-0 z-20 bg-slate-50 dark:bg-slate-800 border-b border-l border-slate-200 dark:border-slate-700 px-3 py-2.5 text-xs font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-300 text-right no-print shadow-[-4px_0_8px_-4px_rgba(15,23,42,0.08)]">
+                Actions
+              </th>
             </tr>
           </thead>
-          <tbody className="divide-y divide-[var(--brand-primary)]/20 text-sm">
+          <tbody>
             {pagination.paginatedItems.map((s) => {
               const br = branches.find((b) => b.id === s.branchId);
               const hasRecipe = s.items.some((i) => i.recipeUsed);
+              const hasReturnableBar = getReturnableNonRecipeLines(s).length > 0;
               const discAmt = s.discountAmount ?? s.discount ?? 0;
               const {categorySummary, productSummary} = getSaleSoldDisplay(s);
               return (
-                <tr key={s.id} className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40">
-                  <td className="py-3 px-4 font-mono text-xs font-semibold text-black dark:text-white whitespace-nowrap">
-                    {s.invoiceNumber}
-                    {hasRecipe && (
-                      <span className="ml-2 text-[11px] font-sans text-emerald-700 dark:text-emerald-400">
-                        · Recipe
-                      </span>
+                <tr key={s.id}>
+                  <td className="font-mono text-xs font-semibold text-slate-900 dark:text-white whitespace-nowrap">
+                    <div className="flex items-center gap-1.5">
+                      <span>{s.invoiceNumber}</span>
+                      {hasRecipe && <ErpStatusBadge label="Recipe" tone="success" />}
+                    </div>
+                    {(s.returnedAmount || 0) > 0 && (
+                      <div className="text-[11px] font-sans font-semibold text-[#F59E0B] mt-0.5">
+                        Returned: -{(s.returnedAmount || 0).toLocaleString()} {currency}
+                      </div>
                     )}
                   </td>
-                  <td className="py-3 px-4 text-xs font-medium text-black dark:text-white">{s.customerName}</td>
-                  <td className="py-3 px-4 text-xs text-black dark:text-white max-w-[160px] truncate" title={categorySummary}>
+                  <td className="text-xs font-medium text-slate-900 dark:text-white whitespace-nowrap">{s.customerName}</td>
+                  <td className="text-xs text-slate-600 dark:text-slate-300 max-w-[140px] truncate" title={categorySummary}>
                     {categorySummary}
                   </td>
-                  <td className="py-3 px-4 text-xs font-medium text-black dark:text-white max-w-[240px] truncate" title={productSummary}>
+                  <td className="text-xs font-medium text-slate-900 dark:text-white max-w-[200px] truncate" title={productSummary}>
                     {productSummary}
                   </td>
-                  <td className="py-3 px-4 text-xs text-black dark:text-white whitespace-nowrap">{br?.code || s.branchId}</td>
-                  <td className="py-3 px-4 text-xs font-mono text-black dark:text-white">{s.paymentMethod}</td>
-                  <td className="py-3 px-4 text-right font-mono tabular-nums text-xs text-black dark:text-white">
+                  <td className="text-xs text-slate-700 dark:text-slate-300 whitespace-nowrap">{br?.code || s.branchId}</td>
+                  <td className="text-xs font-mono whitespace-nowrap">
+                    <ErpStatusBadge
+                      label={s.paymentMethod}
+                      tone={s.paymentMethod === 'CASH' ? 'success' : 'primary'}
+                    />
+                  </td>
+                  <td className="text-right font-mono tabular-nums text-xs text-slate-700 dark:text-slate-300 whitespace-nowrap">
                     {discAmt > 0
                       ? s.discountType === 'PERCENTAGE'
                         ? `-${discAmt.toLocaleString()} (${s.discountValue ?? 0}%)`
                         : `-${discAmt.toLocaleString()} ${currency}`
                       : '0'}
                   </td>
-                  <td className="py-3 px-4 text-right font-mono tabular-nums text-xs font-bold text-black dark:text-white">
+                  <td className="text-right font-mono tabular-nums text-xs font-bold text-slate-900 dark:text-white whitespace-nowrap">
                     {s.totalAmount.toLocaleString()}
                   </td>
-                  <td className="py-3 px-4 text-right font-mono tabular-nums text-xs text-black dark:text-white">
+                  <td className="text-right font-mono tabular-nums text-xs text-slate-600 dark:text-slate-300 whitespace-nowrap">
                     {s.totalCogs.toLocaleString()}
                   </td>
-                  <td className="py-3 px-4 text-xs text-black dark:text-white">{s.createdBy}</td>
-                  <td className="py-3 px-4 text-xs font-mono text-black dark:text-white whitespace-nowrap">
+                  <td className="text-xs text-slate-700 dark:text-slate-300 whitespace-nowrap">{s.createdBy}</td>
+                  <td className="text-xs font-mono text-slate-600 dark:text-slate-300 whitespace-nowrap">
                     {new Date(s.createdAt).toLocaleString()}
                   </td>
-                  <td className="py-3 px-4 text-right whitespace-nowrap no-print">
-                    <div className="inline-flex items-center gap-1">
+                  <td className="sticky right-0 z-10 bg-white dark:bg-slate-900 border-l border-slate-200 dark:border-slate-800 text-right whitespace-nowrap no-print shadow-[-4px_0_8px_-4px_rgba(15,23,42,0.08)]">
+                    <div className="inline-flex items-center justify-end gap-1">
                       <button
                         type="button"
                         onClick={() => setViewingSale(s)}
-                        className="p-1.5 rounded-lg text-black dark:text-white hover:bg-slate-100 dark:hover:bg-slate-800"
+                        className="p-1.5 rounded-lg text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-[var(--brand-primary)]"
                         title="View receipt & recipe consumption"
+                        aria-label={`View receipt ${s.invoiceNumber}`}
                       >
                         <Eye className="w-4 h-4" />
                       </button>
+                      {hasReturnableBar &&
+                        (can('sales', 'create') || can('sales', 'update')) && (
+                          <button
+                            type="button"
+                            onClick={() => openReturnModal(s)}
+                            className="p-1.5 rounded-lg text-amber-600 dark:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-950/40"
+                            title="Return non-recipe / bar product"
+                            aria-label={`Return bar item ${s.invoiceNumber}`}
+                          >
+                            <RotateCcw className="w-4 h-4" />
+                          </button>
+                        )}
                       <button
                         type="button"
                         onClick={() => handlePrintSingleReceipt(s)}
-                        className="p-1.5 rounded-lg text-black dark:text-white hover:bg-slate-100 dark:hover:bg-slate-800"
+                        className="p-1.5 rounded-lg text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
                         title="Print single receipt"
+                        aria-label={`Print receipt ${s.invoiceNumber}`}
                       >
                         <Printer className="w-4 h-4" />
                       </button>
@@ -906,8 +1126,9 @@ export const SalesPage: React.FC = () => {
                         <button
                           type="button"
                           onClick={() => openEdit(s)}
-                          className="p-1.5 rounded-lg text-black dark:text-white hover:bg-slate-100 dark:hover:bg-slate-800"
+                          className="p-1.5 rounded-lg text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
                           title="Edit sales order"
+                          aria-label={`Edit sale ${s.invoiceNumber}`}
                         >
                           <Edit2 className="w-4 h-4" />
                         </button>
@@ -916,8 +1137,9 @@ export const SalesPage: React.FC = () => {
                         <button
                           type="button"
                           onClick={() => void handleSoftDelete(s)}
-                          className="p-1.5 rounded-lg text-black dark:text-white hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40"
+                          className="p-1.5 rounded-lg text-slate-700 dark:text-slate-200 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40"
                           title="Delete sale"
+                          aria-label={`Delete sale ${s.invoiceNumber}`}
                         >
                           <Trash2 className="w-4 h-4" />
                         </button>
@@ -927,15 +1149,20 @@ export const SalesPage: React.FC = () => {
                 </tr>
               );
             })}
-            {filtered.length === 0 && (
-              <tr>
-                <td colSpan={12} className="py-10 text-center text-xs text-black dark:text-white">
-                  No sales orders match your filter criteria.
-                </td>
-              </tr>
-            )}
-          </tbody>
-        </table>
+              {filtered.length === 0 && (
+                <tr>
+                  <td colSpan={12}>
+                    <ErpEmptyState
+                      icon={Receipt}
+                      title="No sales orders match your filter criteria"
+                      description="Adjust search terms, date filter, or branch selection."
+                    />
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
       </div>
 
       {/* New / Edit Sale Modal */}
@@ -1041,12 +1268,12 @@ export const SalesPage: React.FC = () => {
                     ) || selectableSaleProducts[0];
                   if (!first) return;
                   setSaleLines((prev) => [
-                    ...prev,
                     {
                       productId: first.id,
                       quantity: 1,
                       unitPrice: first.sellingPrice || 0,
                     },
+                    ...prev,
                   ]);
                 }}
                 className="text-xs font-semibold hover:underline disabled:opacity-40"
@@ -1379,7 +1606,14 @@ export const SalesPage: React.FC = () => {
                           <td className="py-2 px-3 text-left text-black/80 dark:text-white/80">
                             {p ? getCategoryName(p.categoryId) : 'Uncategorized'}
                           </td>
-                          <td className="py-2 px-3 text-right font-mono">{item.quantity}</td>
+                          <td className="py-2 px-3 text-right font-mono">
+                            {item.quantity}
+                            {(item.returnedQty || 0) > 0 && (
+                              <div className="text-[10px] text-amber-600 dark:text-amber-400">
+                                Ret: {item.returnedQty}
+                              </div>
+                            )}
+                          </td>
                           <td className="py-2 px-3 text-right font-mono">{item.unitPrice}</td>
                           <td className="py-2 px-3 text-right font-mono font-semibold">
                             {(item.quantity * item.unitPrice).toLocaleString()} {currency}
@@ -1391,24 +1625,70 @@ export const SalesPage: React.FC = () => {
                 </table>
               </div>
 
-              <div className="flex items-end justify-between gap-4 pt-2">
+              {viewingSale.returns && viewingSale.returns.length > 0 && (
+                <div className="rounded-xl border border-amber-300 bg-amber-50/50 dark:border-amber-800 dark:bg-amber-950/20 p-3 space-y-2 text-xs text-black dark:text-white">
+                  <p className="font-bold text-amber-700 dark:text-amber-300">
+                    Bar / Non-Recipe Product Returns
+                  </p>
+                  {viewingSale.returns.map((ret) => (
+                    <div
+                      key={ret.id}
+                      className="border-t border-amber-300/40 pt-1.5 space-y-0.5 font-mono text-[11px]"
+                    >
+                      <div className="flex justify-between font-semibold">
+                        <span>
+                          {ret.returnCode} · {new Date(ret.returnedAt).toLocaleString()}
+                        </span>
+                        <span className="text-red-600 dark:text-red-400">
+                          -{ret.refundAmount.toLocaleString()} {currency}
+                        </span>
+                      </div>
+                      <div className="font-sans opacity-85">
+                        {ret.items
+                          .map((ri) => `${ri.quantity}x ${ri.productName || ri.productId}`)
+                          .join(', ')}{' '}
+                        · Reason: {ret.reason} · By: {ret.returnedByName}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-end justify-between gap-4 pt-2">
                 <div className="text-xs font-mono text-black dark:text-white space-y-0.5 tabular-nums">
                   <p>Subtotal: {viewingSale.subtotal.toLocaleString()} {currency}</p>
                   <p>Discount ({formatSaleDiscountLabel(viewingSale)})</p>
                   <p>Net Subtotal: {netSub.toLocaleString()} {currency}</p>
                   <p>VAT (15%): {viewingSale.tax.toLocaleString()} {currency}</p>
+                  {(viewingSale.returnedAmount || 0) > 0 && (
+                    <p className="text-amber-600 dark:text-amber-400 font-semibold">
+                      Total Returned: -{(viewingSale.returnedAmount || 0).toLocaleString()} {currency}
+                    </p>
+                  )}
                   <p className="text-base font-bold pt-0.5">
                     Grand Total: {viewingSale.totalAmount.toLocaleString()} {currency}
                   </p>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => handlePrintSingleReceipt(viewingSale)}
-                  style={{backgroundColor: 'var(--brand-btn)'}}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white rounded-xl shrink-0"
-                >
-                  <Printer className="w-3.5 h-3.5" /> Print Receipt
-                </button>
+                <div className="flex items-center gap-2 shrink-0">
+                  {getReturnableNonRecipeLines(viewingSale).length > 0 &&
+                    (can('sales', 'create') || can('sales', 'update')) && (
+                      <button
+                        type="button"
+                        onClick={() => openReturnModal(viewingSale)}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-xl border border-amber-500 text-amber-700 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/40"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" /> Return Product
+                      </button>
+                    )}
+                  <button
+                    type="button"
+                    onClick={() => handlePrintSingleReceipt(viewingSale)}
+                    style={{backgroundColor: 'var(--brand-btn)'}}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white rounded-xl"
+                  >
+                    <Printer className="w-3.5 h-3.5" /> Print Receipt
+                  </button>
+                </div>
               </div>
             </div>
           );
@@ -1419,9 +1699,9 @@ export const SalesPage: React.FC = () => {
       {printingSale &&
         createPortal(
           <div className="print-only-doc hidden print:block max-w-2xl mx-auto text-black bg-white p-6 space-y-4">
-            <div className="flex items-start justify-between border-b-2 border-[#0787F5] pb-3">
+            <div className="flex items-start justify-between border-b-2 border-[#2563EB] pb-3">
               <div>
-                <h1 className="text-xl font-bold text-[#0787F5]">
+                <h1 className="text-xl font-bold text-[#2563EB]">
                   {company?.name || "Guansa Ma'ed"}
                 </h1>
                 <p className="text-xs text-black">{company?.address || ''}</p>
@@ -1566,6 +1846,116 @@ export const SalesPage: React.FC = () => {
             </button>
           </div>
         </div>
+      </Modal>
+
+      {/* Sale Return Modal (Bar / Non-Recipe Products Only) */}
+      <Modal
+        open={Boolean(returningSale)}
+        onClose={() => setReturningSale(null)}
+        title={`Return Bar / Non-Recipe Product — ${returningSale?.invoiceNumber}`}
+        subtitle="Select quantities to return back into branch inventory. Recipe-prepared items cannot be returned."
+        size="md"
+      >
+        {returningSale && (() => {
+          const returnable = getReturnableNonRecipeLines(returningSale);
+          return (
+            <form onSubmit={handleReturnSubmit} className="space-y-4">
+              <div className="border border-[var(--brand-primary)] rounded-xl overflow-hidden">
+                <table className="w-full text-xs">
+                  <thead className="border-b border-[var(--brand-primary)]/30 text-black dark:text-white">
+                    <tr>
+                      <th className="py-2 px-3 text-left">Product</th>
+                      <th className="py-2 px-3 text-right">Sold</th>
+                      <th className="py-2 px-3 text-right">Returnable</th>
+                      <th className="py-2 px-3 text-right">Return Qty</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[var(--brand-primary)]/20 text-black dark:text-white">
+                    {returnable.map((line) => {
+                      const p = products.find((x) => x.id === line.productId);
+                      return (
+                        <tr key={line.productId}>
+                          <td className="py-2 px-3">
+                            <div className="font-semibold">{p?.name || line.productId}</div>
+                            <div className="text-[11px] font-mono opacity-75">
+                              {line.unitPrice.toLocaleString()} {currency} / {p?.unit || 'Unit'}
+                            </div>
+                          </td>
+                          <td className="py-2 px-3 text-right font-mono">{line.soldQty}</td>
+                          <td className="py-2 px-3 text-right font-mono font-semibold">
+                            {line.remainingQty} {p?.unit || ''}
+                          </td>
+                          <td className="py-2 px-3 text-right">
+                            <div className="inline-flex items-center gap-1.5">
+                              <input
+                                type="number"
+                                min="0"
+                                max={line.remainingQty}
+                                step="0.01"
+                                value={returnQtys[line.productId] ?? '0'}
+                                onChange={(e) =>
+                                  setReturnQtys((prev) => ({
+                                    ...prev,
+                                    [line.productId]: e.target.value,
+                                  }))
+                                }
+                                className="w-20 px-2 py-1 text-xs font-mono text-right rounded-lg border border-[var(--brand-primary)] bg-white dark:bg-slate-800"
+                              />
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setReturnQtys((prev) => ({
+                                    ...prev,
+                                    [line.productId]: String(line.remainingQty),
+                                  }))
+                                }
+                                className="px-2 py-1 text-[11px] font-semibold rounded-lg border border-[var(--brand-primary)] text-[var(--brand-primary)]"
+                              >
+                                Max
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-black dark:text-white mb-1">
+                  Return Reason
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={returnReason}
+                  onChange={(e) => setReturnReason(e.target.value)}
+                  placeholder="e.g. Customer changed order / unopened bottle"
+                  className="w-full px-3 py-2 text-sm rounded-xl border border-[var(--brand-primary)] bg-white dark:bg-slate-800 text-black dark:text-white"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setReturningSale(null)}
+                  className="px-4 py-2 text-sm rounded-xl border border-[var(--brand-primary)] text-black dark:text-white"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={saving || returnable.length === 0}
+                  style={{backgroundColor: 'var(--brand-btn)'}}
+                  className="px-4 py-2 text-sm font-semibold rounded-xl text-white disabled:opacity-50"
+                >
+                  {saving ? 'Processing...' : 'Confirm Return & Restore Stock'}
+                </button>
+              </div>
+            </form>
+          );
+        })()}
       </Modal>
     </div>
   );
