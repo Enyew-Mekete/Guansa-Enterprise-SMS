@@ -624,9 +624,10 @@ export async function loadDatabaseFromPostgres(pool: Pool): Promise<AppDatabase>
     theme: {
       mode: 'light',
       primaryColor: '#2563EB',
-      backgroundColor: '#F8FAFC',
-      textColor: '#0F172A',
+      backgroundColor: '',
+      textColor: '',
       buttonColor: '#2563EB',
+      headingColor: '',
     },
     notifications: {
       dashboardAlerts: true,

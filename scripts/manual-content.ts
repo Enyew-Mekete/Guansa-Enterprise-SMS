@@ -192,8 +192,9 @@ export const SYSTEM_SPECIAL_CASES: SpecialCaseGuide[] = [
 
 export interface PrivilegeAndToggleGuide {
   name: string;
-  category: 'Special Privilege' | 'System On/Off Toggle';
+  category: 'Special Privilege' | 'Settings On/Off' | 'Module On/Off';
   location: string;
+  purposeAndReason: string;
   whenOn: string;
   whenOff: string;
 }
@@ -203,113 +204,265 @@ export const SPECIAL_PRIVILEGES_AND_TOGGLES_GUIDE: PrivilegeAndToggleGuide[] = [
     name: '1. Reset User Passwords (resetPassword)',
     category: 'Special Privilege',
     location: 'Roles -> Special Administrative Actions',
-    whenOn: 'User can open Reset Password in Users Management, set a temporary password, and force mandatory password change on the target user\'s next sign-in.',
-    whenOff: 'Reset Password button and endpoint (/users/:id/reset-password) are blocked even if User Update is enabled.',
+    purposeAndReason:
+      'Isolates password recovery authority so only trusted administrators can issue temporary credentials when staff are locked out or forget passwords.',
+    whenOn:
+      'Unlocks Reset Password in Users Management, allowing temporary password assignment with forced password change on next login.',
+    whenOff:
+      'Reset Password button and backend endpoint (/users/:id/reset-password) remain blocked even if User Update is enabled.',
   },
   {
     name: '2. Manage Users & Lockout (manageUsers)',
     category: 'Special Privilege',
     location: 'Roles -> Special Administrative Actions',
-    whenOn: 'User can toggle staff accounts Active/Disabled, clear failed-login lockouts, and reassign branch access scopes (Single / Selected / All).',
-    whenOff: 'Account lockout clearing, status toggle, and privileged user provisioning routes are restricted.',
+    purposeAndReason:
+      'Separates daily directory editing from sensitive account lifecycle security (disabling staff, clearing brute-force lockouts, and expanding branch access).',
+    whenOn:
+      'Permits toggling staff Active/Disabled status, clearing failed-login lockouts, and changing Single / Selected / All branch access scopes.',
+    whenOff:
+      'Prevents disabling users, unlocking locked accounts, or modifying privileged user provisioning scopes.',
   },
   {
     name: '3. Manual Recipe Raw Material Override (manualRecipeOverride)',
     category: 'Special Privilege',
     location: 'Roles -> Special Administrative Actions',
-    whenOn: 'Unlocks Manual Override checkbox on Recipes -> Prepare (clickable ONLY when Available Raw Material is empty/short) and POS Checkout without touching warehouse store stock.',
-    whenOff: 'Override checkbox is hidden/disabled and backend strictly enforces positive Available Raw Material balances.',
+    purposeAndReason:
+      'Prevents kitchen or bar operations from halting when physical Available Raw Material has not yet been reconciled, while enforcing strict audit accountability.',
+    whenOn:
+      'Shows Manual Override on Recipes -> Prepare (clickable ONLY when Available Raw Material is empty/short) and POS Checkout without altering branch warehouse stock.',
+    whenOff:
+      'Hides/disables Manual Override and enforces positive Available Raw Material balances for all recipe production.',
   },
   {
     name: '4. View All Staff Raw Material Allocations & Variance (viewAllStockAllocations)',
     category: 'Special Privilege',
     location: 'Roles -> Special Administrative Actions',
-    whenOn: 'Manager/Supervisor can inspect all staff ALC-* batches, My Usage tabs, and Loss/Normal/More variance charts across allowed branches.',
-    whenOff: 'User sees only their own personal raw material requisitions and allocations (unless granted Requisitions/Inventory Update or Reports View).',
+    purposeAndReason:
+      'Lets Sales Managers and Supervisors oversee all branch staff raw-material batches and variance (Loss/Normal/More) without granting full Admin access.',
+    whenOn:
+      'Unlocks cross-staff ALC-* batches, My Usage team toggle, and Loss/Normal/More variance reporting across permitted branches.',
+    whenOff:
+      'Restricts visibility strictly to the user\'s own requisitions and allocations (unless Inventory/Requisitions Update or Reports View is granted).',
   },
   {
     name: '5. Reverse & Edit Approved Raw Material Requests (manageApprovedRequisitions)',
     category: 'Special Privilege',
     location: 'Roles -> Special Administrative Actions',
-    whenOn: 'Unlocks Edit Approved and Reverse buttons on APPROVED requisitions in Inventory -> Raw Material Queue & Raw Materials -> Requisition Queue, reconciling stock atomically.',
-    whenOff: 'Approved raw material requests become immutable once issued (cannot be edited or reversed).',
+    purposeAndReason:
+      'Protects approved stock issues against casual tampering while enabling authorized supervisors to correct issuance quantities or reverse mistakes.',
+    whenOn:
+      'Unlocks Edit Approved and Reverse actions on APPROVED requisitions in Inventory -> Raw Material Queue & Raw Materials -> Requisition Queue, reconciling stock atomically.',
+    whenOff:
+      'Approved raw material issues remain immutable once dispatched from warehouse stock.',
   },
   {
     name: 'Dashboard Module "All" Toggle (5 Action Checkboxes)',
-    category: 'System On/Off Toggle',
+    category: 'Module On/Off',
     location: 'Roles -> Dynamic Role & RBAC Matrix -> Dashboard Row',
-    whenOn: 'All 5 checks (View, Add, Edit, Delete, Export) unlock the complete Super Admin Executive Dashboard across all operational KPIs and analytics.',
-    whenOff: 'Partial or View-only access renders a Role-Scoped Workspace Dashboard displaying strictly the KPIs/charts for that user\'s permitted modules.',
+    purposeAndReason:
+      'Gives every role a safe operational home Dashboard tailored to their duties while reserving company-wide executive telemetry for authorized leadership.',
+    whenOn:
+      'All 5 checks (View, Add, Edit, Delete, Export) unlock the complete Super Admin Executive Dashboard across every module and branch.',
+    whenOff:
+      'Any partial combination shows a Role-Scoped Dashboard displaying strictly KPIs, receipts, and charts for that user\'s permitted modules.',
   },
   {
-    name: 'Inspect Stock Receipt — Line Checkboxes & Accept All vs Selected',
-    category: 'System On/Off Toggle',
+    name: 'Inspect Stock Receipt Line Checkboxes (Full vs. Partial)',
+    category: 'Module On/Off',
     location: 'Inventory -> Stock Receive Queue -> Review & Receive',
-    whenOn: 'Checking items allows partial or selective receipt ("Accept Selected / Partial" -> PARTIALLY_RECEIVED) or full posting ("Accept All & Post Stock" -> RECEIVED).',
-    whenOff: 'Unchecked purchase lines remain in the queue for subsequent delivery inspections without incrementing stock.',
+    purposeAndReason:
+      'Supports split vendor deliveries and damaged-item holds so Store Controllers only book verified physical quantities into branch stock.',
+    whenOn:
+      'Checked rows post the entered Accept Now Qty into branch stock via "Accept Selected / Partial" (PARTIALLY_RECEIVED) or "Accept All & Post Stock" (RECEIVED).',
+    whenOff:
+      'Unchecked lines or unreceived remaining quantities stay safely in Stock Receive Queue for follow-up inspections.',
   },
   {
     name: 'Manual Override (Recipes -> Prepare Recipe Batch)',
-    category: 'System On/Off Toggle',
+    category: 'Module On/Off',
     location: 'Recipes -> Prepare Recipe Batch into Products Modal',
-    whenOn: 'Produces finished Product batches even when Available Raw Material is empty/short; notifies Product + empty ingredients, leaves warehouse store untouched, and logs to Override History.',
-    whenOff: 'Disabled (unclickable) whenever Available Raw Material has enough ingredients, or prevents production from empty stock when unchecked.',
+    purposeAndReason:
+      'Prevents accidental store stock deduction when Available Raw Material already covers the batch, while allowing urgent production from empty materials when needed.',
+    whenOn:
+      'Produces finished Product batches from empty/short raw materials, notifies Product + empty ingredient names, leaves warehouse stock untouched, and records Override History.',
+    whenOff:
+      'Automatically disabled (unclickable) whenever Available Raw Material satisfies the batch; blocks empty-stock production when unchecked.',
   },
   {
     name: 'Direct POS Sale (No Recipe Needed)',
-    category: 'System On/Off Toggle',
+    category: 'Module On/Off',
     location: 'Products -> + Add / Edit Product',
-    whenOn: 'Product (e.g., Packed Water, bottled beverage) sells directly at POS Checkout as soon as branch stock > 0 without needing a recipe.',
-    whenOff: 'Requires a prepared Recipe batch or keeps packaged raw-backed stock internal until enabled.',
+    purposeAndReason:
+      'Separates packaged retail goods (e.g., Packed Water, bottled drinks) from recipe-cooked items so POS sells verified received stock directly without BOM overhead.',
+    whenOn:
+      'Allows direct selling at POS Checkout as soon as Inventory receives branch stock > 0, with Bar Return support enabled.',
+    whenOff:
+      'Item follows standard recipe preparation or remains non-sellable until linked to an active Recipe.',
   },
   {
     name: 'Track Batch & Expiry Dates',
-    category: 'System On/Off Toggle',
+    category: 'Module On/Off',
     location: 'Products -> + Add / Edit Product',
-    whenOn: 'Enforces FEFO batch tracking, displays shelf-life expiry dates, and triggers Pre-Expiry / High-Qty alerts.',
-    whenOff: 'Treats material as non-expiring bulk stock with no expiry alert triggers.',
+    purposeAndReason:
+      'Prevents spoilage losses on perishable food/beverage stock by enforcing First-Expired-First-Out (FEFO) dispatch and expiry alerts.',
+    whenOn:
+      'Requires/tracks Batch Numbers and Expiry Dates on intake, enforces FEFO consumption, and triggers Near Expiry & High-Qty Pre-Expiry alerts.',
+    whenOff:
+      'Treats stock as non-expiring bulk inventory with no expiry notifications generated.',
   },
   {
     name: 'Finished / Menu Item (Recipe Eligible)',
-    category: 'System On/Off Toggle',
+    category: 'Module On/Off',
     location: 'Products -> + Add / Edit Product',
-    whenOn: 'Lists the item strictly in Products & Sales/POS (never in Raw Material Warehouse Inventory or Branch Transfers).',
-    whenOff: 'Keeps item classified as a Raw Material managed under Inventory, Purchases, and Raw Materials Module.',
+    purposeAndReason:
+      'Maintains strict accounting separation between sellable POS menu products and raw warehouse ingredients.',
+    whenOn:
+      'Publishes item strictly in Products Catalog and Sales & POS (never in Raw Material Warehouse Stock or Branch Transfers).',
+    whenOff:
+      'Classifies item strictly as a Raw Material managed inside Inventory, Purchases, and Raw Materials Module.',
   },
   {
     name: 'Apply to All Branches',
-    category: 'System On/Off Toggle',
+    category: 'Module On/Off',
     location: 'Recipes -> + Create / Edit Recipe',
-    whenOn: 'Makes the recipe and finished product available for preparation and POS checkout across every branch.',
-    whenOff: 'Reveals branch checkboxes so recipes apply exclusively to selected branch locations.',
+    purposeAndReason:
+      'Lets multi-branch brands share standardized menus across all stores OR limit specialty recipes to specific outlets.',
+    whenOn:
+      'Makes the recipe and its finished product available for preparation and POS checkout across every active branch.',
+    whenOff:
+      'Displays individual branch checkboxes so only selected branches can prepare or sell that recipe.',
   },
   {
-    name: 'Require Dual-Channel OTP (Global & Per-User Switch)',
-    category: 'System On/Off Toggle',
+    name: 'Global OTP Verification & Per-User Require Dual-Channel OTP',
+    category: 'Settings On/Off',
     location: 'Settings -> Security & Users -> Create / Edit User',
-    whenOn: 'Requires a 6-digit Email + Ethiopian SMS OTP verification code after password check before issuing a session token.',
-    whenOff: 'Allows direct JWT login with Username/Email and Password (for trusted non-OTP roles when permitted).',
+    purposeAndReason:
+      'Enforces two-factor authentication via Email + Ethiopian SMS to protect financial, inventory, and admin sessions against credential theft.',
+    whenOn:
+      'Requires a 6-digit Email & SMS OTP code before issuing a JWT session (Global ON enforces for all users; Per-User ON applies selectively).',
+    whenOff:
+      'Permits direct Username/Email + Password sign-in when both global and user OTP switches are OFF.',
   },
   {
     name: 'User Account Active / Disabled Toggle',
-    category: 'System On/Off Toggle',
+    category: 'Module On/Off',
     location: 'Users Management -> Table / Cards Row Action',
-    whenOn: 'User can sign in normally and operate within assigned role and branch scope.',
-    whenOff: 'Immediately blocks login and invalidates session access without deleting historical audit records.',
+    purposeAndReason:
+      'Provides instant access revocation for terminated or suspended staff without deleting historical invoices, GRNs, or audit records.',
+    whenOn:
+      'Account is active and permitted to authenticate within assigned role and branch scopes.',
+    whenOff:
+      'Immediately blocks sign-in and displays user under Disabled Users while preserving full audit history.',
+  },
+  {
+    name: 'Low Stock Alerts & Out of Stock Alerts',
+    category: 'Settings On/Off',
+    location: 'Settings -> Inventory & Alerts -> Low Stock Rules',
+    purposeAndReason:
+      'Gives Store Controllers proactive replenishment visibility before stock runs dry and escalates zero-balance emergencies immediately.',
+    whenOn:
+      'Low Stock Alerts fire when branch qty drops to/below Reorder Level; Out of Stock Alerts fire critical notices at qty <= 0.',
+    whenOff:
+      'Suppresses automated alert generation for that threshold tier while keeping live stock badges visible in Inventory.',
+  },
+  {
+    name: 'Auto Reorder Trigger',
+    category: 'Settings On/Off',
+    location: 'Settings -> Inventory & Alerts -> Low Stock Rules',
+    purposeAndReason:
+      'Accelerates procurement by letting Inventory Officers launch a pre-filled Purchase Request (PRO/RFQ) directly from Stock & Reorder alerts.',
+    whenOn:
+      'Displays the one-click "Reorder" action on Low Stock, Out of Stock, and Reorder Trigger rows in Alerts (excluded from Expiry/Governance alerts).',
+    whenOff:
+      'Hides automated Reorder shortcut buttons in Alerts so Purchase Requests are created manually from Inventory -> Purchase Requests.',
+  },
+  {
+    name: 'Near Expiry Batch Alerts & High-Qty Pre-Expiry Recurring Alerts',
+    category: 'Settings On/Off',
+    location: 'Settings -> Inventory & Alerts -> Alert Controls',
+    purposeAndReason:
+      'Prevents financial write-offs by alerting managers early when perishable batches approach expiry or hold excess stock close to expiration.',
+    whenOn:
+      'Near Expiry notifies within the configured Warning Window Days; High-Qty Pre-Expiry repeats every configured interval days until qty drops below threshold.',
+    whenOff:
+      'Disables automated expiry warning notifications while retaining passive Expiry tracking in Stock Health Reports.',
+  },
+  {
+    name: 'Raw Material Loss Variance, Failed Login & Password Expiry Alerts',
+    category: 'Settings On/Off',
+    location: 'Settings -> Inventory & Alerts -> Alert Controls',
+    purposeAndReason:
+      'Enforces operational shrinkage accountability and cybersecurity vigilance across kitchen reconciliation and user authentication.',
+    whenOn:
+      'Notifies supervisors immediately on Finish Batch LOSS variance, repeated failed login attempts, or expired user passwords.',
+    whenOff:
+      'Stops generating alert inbox items for those events (events continue recording silently to Audit Logs).',
+  },
+  {
+    name: 'Notification Delivery Channels (Dashboard Bell / Email SMTP / Ethiopian SMS)',
+    category: 'Settings On/Off',
+    location: 'Settings -> Inventory & Alerts -> Delivery Channels',
+    purposeAndReason:
+      'Controls which communication channels deliver triggered operational and security alerts based on store connectivity and gateway setup.',
+    whenOn:
+      'Dispatches alerts simultaneously to the topbar Bell/Alerts feed (Dashboard), configured SMTP inbox (Email), and Ethiopian SMS gateway (SMS).',
+    whenOff:
+      'Silences the disabled channel (e.g., pausing SMS/Email spend while keeping in-app Dashboard alerts active).',
+  },
+  {
+    name: 'Allow POS Discounts, Allow Bar / Product Returns, Require Return Reason & Auto-Open Print Receipt',
+    category: 'Settings On/Off',
+    location: 'Settings -> Sales Settings',
+    purposeAndReason:
+      'Standardizes cashier checkout controls: preventing unauthorized discounting, governing non-recipe bar returns, enforcing audit notes, and speeding receipt printing.',
+    whenOn:
+      'Enables discounts up to Max Cap %, unlocks Bar/Product Return workflows, requires written return reasons, and auto-opens Print Receipt post-sale.',
+    whenOff:
+      'Locks POS prices at catalog rate, disables returns or optional reason fields, and skips automatic print dialog after checkout.',
+  },
+  {
+    name: 'Require Receive Queue Verification, Auto-Sync Recipe Cost on GRN & Allow Selective Item PR Acceptance',
+    category: 'Settings On/Off',
+    location: 'Settings -> Purchase Settings',
+    purposeAndReason:
+      'Enforces two-stage warehouse governance, keeps recipe food costs accurate as vendor prices change, and supports partial RFQ item approvals.',
+    whenOn:
+      'Holds GRNs for Inventory Officer verification, updates recipe & product costs upon GRN receipt, and lets Purchase Officers select/adjust PRO items.',
+    whenOff:
+      'Allows direct posting without pending verification, preserves manual recipe costs, or enforces all-or-nothing Purchase Request acceptance.',
+  },
+  {
+    name: 'Auto-Suggest Selling Price & Log/Notify Manual Override Production',
+    category: 'Settings On/Off',
+    location: 'Settings -> Recipe Settings',
+    purposeAndReason:
+      'Protects menu profit margins via automatic cost + markup calculation and ensures full transparency whenever kitchen staff override empty raw materials.',
+    whenOn:
+      'Pre-fills Selling Price from raw material cost + Default Markup %, and displays explicit warnings & audit logs on Manual Override batches.',
+    whenOff:
+      'Leaves Selling Price blank for manual entry and suppresses extra override warning prompts (history still audits).',
   },
   {
     name: 'Show / Hide Analytics Toggle',
-    category: 'System On/Off Toggle',
+    category: 'Module On/Off',
     location: 'Purchases & Sales Modules (Top Filter Bar)',
-    whenOn: 'Expands interactive revenue, payment, supplier, and branch comparison charts above the operational table.',
-    whenOff: 'Defaults to collapsed (hidden) for fast, uncluttered POS Checkout and Purchase Order tables.',
+    purposeAndReason:
+      'Keeps high-frequency POS Checkout and Purchase Order tables uncluttered at the top of the screen while keeping visual charts one click away.',
+    whenOn:
+      'Expands interactive revenue, supplier, payment method, and branch comparison charts above the records table.',
+    whenOff:
+      'Defaults to collapsed (Hide Analytics) for faster transaction scanning and smaller vertical scroll.',
   },
   {
-    name: 'Theme Light / Dark Mode & Alerts Channel Switches',
-    category: 'System On/Off Toggle',
-    location: 'Top Bar Sun/Moon Icon & Settings -> Alerts / General',
-    whenOn: 'Toggles crisp dark-slate theme polarity, email/SMS/dashboard alert delivery, and Stock Health rule thresholds dynamically across all pages.',
-    whenOff: 'Restores clean light mode polarity or suppresses non-essential external alert channels per configured rule.',
+    name: 'Light / Dark Interface Mode Switch',
+    category: 'Module On/Off',
+    location: 'Top Bar Sun/Moon Icon & Settings -> Theme & Appearance',
+    purposeAndReason:
+      'Reduces eye strain across bright retail counters and low-light back-office shifts while preserving configured primary, heading, and border colors.',
+    whenOn:
+      'Dark Mode switches workspace surfaces to deep slate with high-contrast text and borders; Light Mode restores crisp off-white enterprise surfaces.',
+    whenOff:
+      'Returns immediately to clean daylight Light Mode polarity.',
   },
 ];
 
@@ -747,17 +900,17 @@ export const MODULE_GUIDE_SECTIONS: ModuleGuideSection[] = [
     id: 'reports',
     number: '10',
     title: 'Reports, 6 Category Cards & Profit/Loss Analytics',
-    subtitle: '6 Clickable Report Category Cards, Multi-Filter Bar, Sortable Tables & Unified Export',
+    subtitle: '6 Clickable Report Category Cards (With Live Value Totals), Multi-Filter Bar, Sortable Tables & Unified Export',
     overview:
-      'Provides executive financial and operational reporting via 6 clickable Report Category Cards directly below the header (Inventory Reports, Purchase Reports, Sales Reports, Recipe Reports, Financial Reports, Audit Reports) plus specialized views (Allocation Variance & User Activity) and the top-right Select Report dropdown beside Export Report.',
+      'Provides executive financial and operational reporting via 6 clickable Report Category Cards directly below the header (Inventory Reports showing item count & total stock valuation, Purchase Reports showing order count & total purchased value, Sales Reports showing invoice count & total sales value, Recipe Reports, Financial Reports, and Audit Reports) plus specialized views (Allocation Variance & User Activity) and the top-right Select Report dropdown beside Export.',
     rolesSummary: 'Module: Reports · Actions: View, Export',
     screenKey: 'reports',
     actions: [
       {
-        action: 'Navigate via 6 Category Cards or Top-Right "Select Report" Dropdown',
+        action: 'Navigate via 6 Category Cards (Including Stock, Purchase & Sales Value Totals) or Top-Right Dropdown',
         permission: 'Reports -> View',
         steps:
-          'Click any of the 6 Report Category Cards (Inventory, Purchase, Sales, Recipe, Financial P&L, Audit) or specialized chips (Allocation Variance, User Activity) to load KPIs, charts, and sortable report tables immediately.',
+          'Review live counts and total ETB values directly inside the Inventory Reports (items + stock valuation), Purchase Reports (orders + total purchased value), and Sales Reports (invoices + total sales value) cards—each updates automatically with Branch, Date, Category, Product, and User filters. Click any of the 6 Report Category Cards or specialized chips (Allocation Variance, User Activity) to load KPIs, charts, and sortable report tables immediately.',
       },
       {
         action: 'Allocation Variance Report (Salesperson & Product Loss/Normal/More)',
@@ -886,10 +1039,10 @@ export const MODULE_GUIDE_SECTIONS: ModuleGuideSection[] = [
     screenKey: 'settings',
     actions: [
       {
-        action: 'Clickable 8-Card Settings Launcher, Icon-Matched Card Typography & Theme Control',
+        action: 'Clickable 8-Card Settings Launcher, Page Title Color Control & Theme Studio',
         permission: 'Settings -> Update',
         steps:
-          'Across every module in the ERP, KPI and summary cards automatically harmonize each card\'s label and numeric metric color with its category icon color (e.g., green icon with green label & count on Active Users, amber on warnings, blue on stock metrics). In General & Theme, configure Light/Dark polarity, Primary/Button/Sidebar colors, Page Title & Heading Color, Card Background Color, Card Border Color & Method, Table Border Color, and Table Header Text Color.',
+          'Across every module in the ERP, KPI and summary cards automatically harmonize each card\'s label and numeric metric color with its category icon color (e.g., green icon with green label & count on Active Users, amber on warnings, blue on stock metrics), while all module page headers (Enterprise SMS Dashboard, Product Catalog & Barcode Registry, Category Management, Reports & Financial Analytics, System Settings & Configuration Studio) and the topbar breadcrumb (Guansa Ma\'ed / <Module>) strictly follow the configured Page Title & Breadcrumb Color (inheriting Primary Brand Color by default rather than black). In Theme & Appearance, configure Light/Dark polarity, Primary/Button/Sidebar colors, Page Title & Breadcrumb Color, Card Background Color, Card Border Color & Method, Table Border Color, and Table Header Text Color.',
       },
       {
         action: 'Inventory & Alerts (3 Separate Threshold Rule Cards)',

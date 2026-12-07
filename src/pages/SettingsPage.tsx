@@ -547,7 +547,10 @@ export const SettingsPage: React.FC = () => {
                   <Smartphone className="w-4 h-4" />
                 </div>
                 <div>
-                  <h2 className="text-[20px] font-semibold text-slate-900 dark:text-white">
+                  <h2
+                    style={{color: 'var(--brand-heading)'}}
+                    className="text-[20px] font-semibold"
+                  >
                     Ethiopian SMS Gateway
                   </h2>
                   <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
@@ -759,7 +762,10 @@ export const SettingsPage: React.FC = () => {
               {/* 1. Stock Health Rules & Threshold Configuration */}
               <div className={`${cardCls} space-y-4`}>
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h2 className="text-[20px] font-semibold flex items-center gap-2 text-slate-900 dark:text-white">
+                  <h2
+                    style={{color: 'var(--brand-heading)'}}
+                    className="text-[20px] font-semibold flex items-center gap-2"
+                  >
                     <Activity className="w-5 h-5 text-[#2563EB]" />
                     Stock Health Rules &amp; Threshold Configuration
                   </h2>
@@ -879,7 +885,10 @@ export const SettingsPage: React.FC = () => {
               {/* 2. Low Stock items Rules & Threshold Configuration */}
               <div className={`${cardCls} space-y-4`}>
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h2 className="text-[20px] font-semibold flex items-center gap-2 text-slate-900 dark:text-white">
+                  <h2
+                    style={{color: 'var(--brand-heading)'}}
+                    className="text-[20px] font-semibold flex items-center gap-2"
+                  >
                     <Boxes className="w-5 h-5 text-[#2563EB]" />
                     Low Stock items Rules &amp; Threshold Configuration
                   </h2>
@@ -967,7 +976,10 @@ export const SettingsPage: React.FC = () => {
               {/* 3. Default Reorder Level for New Products */}
               <div className={`${cardCls} space-y-4`}>
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h2 className="text-[20px] font-semibold flex items-center gap-2 text-slate-900 dark:text-white">
+                  <h2
+                    style={{color: 'var(--brand-heading)'}}
+                    className="text-[20px] font-semibold flex items-center gap-2"
+                  >
                     <PackageCheck className="w-5 h-5 text-[#2563EB]" />
                     Default Reorder Level for New Products
                   </h2>

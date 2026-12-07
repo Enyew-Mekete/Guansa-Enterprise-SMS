@@ -57,7 +57,10 @@ export const GeneralThemeTab: React.FC<{canEdit: boolean; saving: boolean; onSav
             <Palette className="w-4 h-4" />
           </div>
           <div>
-            <h2 className="text-[20px] font-semibold text-slate-900 dark:text-white">
+            <h2
+              style={{color: 'var(--brand-heading)'}}
+              className="text-[20px] font-semibold"
+            >
               Enterprise Theme &amp; Color Studio
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">

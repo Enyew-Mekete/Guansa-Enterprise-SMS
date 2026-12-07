@@ -729,11 +729,32 @@ export const ReportsPage: React.FC = () => {
   const {sortedItems, sort, toggleSort} = useSortableData(searchedRows, sortAccessors);
   const pagination = useTablePagination(sortedItems);
 
+  const categoryCardTotals = useMemo(() => {
+    const inventoryTotalValue = filteredInventory.reduce(
+      (sum, p) => sum + getProductQty(p) * Number(p.costPrice || 0),
+      0
+    );
+    const purchaseTotalValue = filteredPurchases.reduce(
+      (sum, p) => sum + Number(p.totalAmount || 0),
+      0
+    );
+    const salesTotalValue = filteredSales.reduce(
+      (sum, s) => sum + Number(s.totalAmount || 0),
+      0
+    );
+    return {
+      inventoryTotalValue: Number(inventoryTotalValue.toFixed(2)),
+      purchaseTotalValue: Number(purchaseTotalValue.toFixed(2)),
+      salesTotalValue: Number(salesTotalValue.toFixed(2)),
+    };
+  }, [filteredInventory, getProductQty, filteredPurchases, filteredSales]);
+
   const reportCategoryCards: Array<{
     id: ReportType;
     title: string;
     subtitle: string;
     metric: string;
+    valueMetric?: string;
     icon: React.ComponentType<{className?: string}>;
     toneBg: string;
     toneText: string;
@@ -743,6 +764,7 @@ export const ReportsPage: React.FC = () => {
       title: 'Inventory Reports',
       subtitle: 'Stock valuation, reorder & raw material levels',
       metric: `${filteredInventory.length} items`,
+      valueMetric: `${categoryCardTotals.inventoryTotalValue.toLocaleString(undefined, {maximumFractionDigits: 2})} ${currency}`,
       icon: Boxes,
       toneBg: 'bg-blue-50 dark:bg-blue-950/60',
       toneText: 'text-[#2563EB] dark:text-blue-400',
@@ -752,6 +774,7 @@ export const ReportsPage: React.FC = () => {
       title: 'Purchase Reports',
       subtitle: 'GRN intake, supplier spend & procurement log',
       metric: `${filteredPurchases.length} orders`,
+      valueMetric: `${categoryCardTotals.purchaseTotalValue.toLocaleString(undefined, {maximumFractionDigits: 2})} ${currency}`,
       icon: ShoppingBag,
       toneBg: 'bg-emerald-50 dark:bg-emerald-950/60',
       toneText: 'text-[#10B981] dark:text-emerald-400',
@@ -761,6 +784,7 @@ export const ReportsPage: React.FC = () => {
       title: 'Sales Reports',
       subtitle: 'Invoices, VAT, discounts & gross margin',
       metric: `${filteredSales.length} invoices`,
+      valueMetric: `${categoryCardTotals.salesTotalValue.toLocaleString(undefined, {maximumFractionDigits: 2})} ${currency}`,
       icon: Receipt,
       toneBg: 'bg-amber-50 dark:bg-amber-950/60',
       toneText: 'text-[#F59E0B] dark:text-amber-400',
@@ -849,9 +873,16 @@ export const ReportsPage: React.FC = () => {
                   <div className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${card.toneBg} ${card.toneText}`}>
                     <Icon className="w-4 h-4" />
                   </div>
-                  <span className={`text-[11px] font-mono font-semibold ${card.toneText}`}>
-                    {card.metric}
-                  </span>
+                  <div className="text-right min-w-0">
+                    <span className={`block text-[11px] font-mono font-semibold ${card.toneText}`}>
+                      {card.metric}
+                    </span>
+                    {card.valueMetric && (
+                      <span className={`block text-[11px] font-mono font-bold ${card.toneText} truncate mt-0.5`}>
+                        {card.valueMetric}
+                      </span>
+                    )}
+                  </div>
                 </div>
                 <p className={`mt-2.5 text-xs font-bold ${card.toneText}`}>
                   {card.title}

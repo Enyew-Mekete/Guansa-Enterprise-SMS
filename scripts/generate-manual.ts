@@ -216,7 +216,7 @@ async function generateWordManual(
         ['Supported Export Formats', 'PDF, Excel (.xlsx), CSV, and Print across Modules'],
         ['Authentication Mode', 'JWT Session + Dual-Channel OTP (Email + Ethiopian SMS)'],
         ['Engineered By', POWERED_BY],
-        ['Date', '2026-12-05'],
+        ['Date', '2026-12-06 (Finalized Release)'],
       ],
       [35, 65]
     ),
@@ -417,7 +417,7 @@ async function generateWordManual(
       spacing: {before: 240, after: 100},
       children: [
         new TextRun({
-          text: 'All 5 Special Privileges & System On/Off Toggles Reference',
+          text: 'All 5 Special Privileges & Complete System On/Off Controls Reference',
           bold: true,
           size: 26,
           color: TITLE_GREEN_HEX,
@@ -429,7 +429,7 @@ async function generateWordManual(
       spacing: {after: 120},
       children: [
         new TextRun({
-          text: 'Complete operational reference of every special administrative privilege and on/off toggle/checkbox across Guansa Ma\'ed — detailing both Enabled (ON) and Disabled (OFF) behavior and business purpose:',
+          text: 'Complete operational reference of every Special Privilege (RBAC) and every Settings & Module On/Off button/switch across Guansa Ma\'ed — explaining its function, business reason, ON behavior, and OFF behavior:',
           size: 20,
           color: BLACK_HEX,
           font: 'Calibri',
@@ -437,15 +437,15 @@ async function generateWordManual(
       ],
     }),
     makeDocxTable(
-      ['Privilege / Toggle', 'Category', 'Location', 'Behavior When ON (Enabled)', 'Behavior When OFF (Disabled)'],
+      ['Privilege / Toggle', 'Category & Location', 'Function / Purpose & Reason', 'When ON (Enabled)', 'When OFF (Disabled)'],
       SPECIAL_PRIVILEGES_AND_TOGGLES_GUIDE.map((item) => [
         item.name,
-        item.category,
-        item.location,
+        `${item.category}\n(${item.location})`,
+        item.purposeAndReason,
         item.whenOn,
         item.whenOff,
       ]),
-      [22, 13, 19, 24, 22]
+      [19, 17, 24, 21, 19]
     ),
     new Paragraph({
       spacing: {before: 240, after: 100},
@@ -892,7 +892,7 @@ function generatePdfManual(
       ['Supported Exports', 'PDF, Excel (.xlsx), CSV, and Print across Modules'],
       ['Authentication Mode', 'JWT Session + Dual-Channel OTP (Email + Ethiopian SMS)'],
       ['Engineered By', POWERED_BY],
-      ['Date', '2026-12-05'],
+      ['Date', '2026-12-06 (Finalized Release)'],
     ],
     theme: 'grid',
     headStyles: {fillColor: SYSTEM_RGB, textColor: 255, fontStyle: 'bold'},
@@ -1062,13 +1062,13 @@ function generatePdfManual(
   setTitleGreen();
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(13);
-  doc.text('All 5 Special Privileges & System On/Off Toggles Reference', margin, y);
+  doc.text('All 5 Special Privileges & Complete System On/Off Controls Reference', margin, y);
   y += 5.5;
   setBlack();
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(9.1);
   doc.text(
-    'Complete guide to every Special Privilege (RBAC) and operational ON/OFF switch across all ERP modules:',
+    'Complete guide to every Special Privilege (RBAC) and Settings/Module ON/OFF switch with purpose, reason, ON & OFF effects:',
     margin,
     y
   );
@@ -1077,23 +1077,23 @@ function generatePdfManual(
   autoTable(doc, {
     startY: y,
     margin: {left: margin, right: margin, bottom: 20},
-    head: [['Privilege / Toggle', 'Category', 'Location', 'When ON', 'When OFF']],
+    head: [['Privilege / Toggle', 'Category & Location', 'Function / Purpose & Reason', 'When ON', 'When OFF']],
     body: SPECIAL_PRIVILEGES_AND_TOGGLES_GUIDE.map((item) => [
       item.name,
-      item.category,
-      item.location,
+      `${item.category}\n(${item.location})`,
+      item.purposeAndReason,
       item.whenOn,
       item.whenOff,
     ]),
     theme: 'grid',
-    headStyles: {fillColor: SYSTEM_RGB, textColor: 255, fontStyle: 'bold', fontSize: 8.6},
-    bodyStyles: {textColor: [0, 0, 0], fontSize: 7.9, lineColor: SYSTEM_RGB, lineWidth: 0.2},
+    headStyles: {fillColor: SYSTEM_RGB, textColor: 255, fontStyle: 'bold', fontSize: 8.3},
+    bodyStyles: {textColor: [0, 0, 0], fontSize: 7.5, lineColor: SYSTEM_RGB, lineWidth: 0.2},
     columnStyles: {
-      0: {cellWidth: 38, fontStyle: 'bold', textColor: SYSTEM_RGB},
-      1: {cellWidth: 24},
-      2: {cellWidth: 32},
-      3: {cellWidth: (contentW - 94) / 2},
-      4: {cellWidth: (contentW - 94) / 2},
+      0: {cellWidth: 34, fontStyle: 'bold', textColor: SYSTEM_RGB},
+      1: {cellWidth: 30},
+      2: {cellWidth: 42},
+      3: {cellWidth: (contentW - 106) / 2},
+      4: {cellWidth: (contentW - 106) / 2},
     },
   });
 

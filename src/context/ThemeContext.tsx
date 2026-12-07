@@ -89,7 +89,7 @@ export const ThemeProvider: React.FC<{children: React.ReactNode}> = ({children})
 
     const primary = normalizePrimary(theme.primaryColor);
     const btn = theme.buttonColor || primary;
-    const heading = theme.headingColor || theme.textColor || primary;
+    const heading = theme.headingColor || primary;
     const cardBorderLight =
       theme.cardBorderColor ||
       (theme.cardBorderDisplay === 'accent' ? hexToRgba(primary, 0.35) : '#E2E8F0');
@@ -131,7 +131,10 @@ export const ThemeProvider: React.FC<{children: React.ReactNode}> = ({children})
     } else {
       document.body.style.backgroundColor = '';
     }
-    if (theme.textColor) {
+    if (
+      theme.textColor &&
+      !(theme.mode === 'dark' && theme.textColor.trim().toUpperCase() === '#0F172A')
+    ) {
       document.body.style.color = theme.textColor;
     } else {
       document.body.style.color = '';

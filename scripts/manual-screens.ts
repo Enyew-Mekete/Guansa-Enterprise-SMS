@@ -968,26 +968,29 @@ export function buildAllSampleScreenshots(): Record<string, ScreenArtifact> {
     'Figure 10: Enterprise Reports & P&L Analytics — 6 Category Cards, Multi-Filter Bar & Export Toolbar',
     appShellSvg({
       activeNav: 'Reports',
-      pageTitle: 'Reports & Analytics Center',
-      pageSubtitle: 'Interactive category reporting across Inventory, Purchases, Sales, Recipes, Financial P&L & Audit Trails',
+      pageTitle: 'Reports & Financial Analytics',
+      pageSubtitle: 'Branch-scoped inventory valuation, procurement, sales & discounts, recipe production, audit compliance & P&L',
       topRightButtons: [
-        {label: 'Financial P&L Active'},
+        {label: 'Select Report: Financial (P&L)'},
         {label: 'Export Report v', primary: true},
       ],
       bodySvg: `
         <!-- 6 Clickable Report Category Cards -->
-        <rect x="232" y="136" width="136" height="44" rx="10" fill="#ffffff" stroke="#2563EB" stroke-width="1.2" />
-        <text x="300" y="162" text-anchor="middle" font-size="11" font-weight="bold" fill="#000000">Inventory</text>
-        <rect x="378" y="136" width="136" height="44" rx="10" fill="#ffffff" stroke="#2563EB" stroke-width="1.2" />
-        <text x="446" y="162" text-anchor="middle" font-size="11" font-weight="bold" fill="#000000">Purchase</text>
-        <rect x="524" y="136" width="136" height="44" rx="10" fill="#ffffff" stroke="#2563EB" stroke-width="1.2" />
-        <text x="592" y="162" text-anchor="middle" font-size="11" font-weight="bold" fill="#000000">Sales</text>
-        <rect x="670" y="136" width="136" height="44" rx="10" fill="#ffffff" stroke="#2563EB" stroke-width="1.2" />
-        <text x="738" y="162" text-anchor="middle" font-size="11" font-weight="bold" fill="#000000">Recipe</text>
-        <rect x="816" y="136" width="142" height="44" rx="10" fill="#2563EB" />
-        <text x="887" y="162" text-anchor="middle" font-size="11" font-weight="bold" fill="#ffffff">Financial P&amp;L</text>
-        <rect x="968" y="136" width="130" height="44" rx="10" fill="#ffffff" stroke="#2563EB" stroke-width="1.2" />
-        <text x="1033" y="162" text-anchor="middle" font-size="11" font-weight="bold" fill="#000000">Audit</text>
+        <rect x="232" y="132" width="136" height="50" rx="10" fill="#ffffff" stroke="#2563EB" stroke-width="1.2" />
+        <text x="242" y="150" font-size="10.5" font-weight="bold" fill="#2563EB">Inventory Reports</text>
+        <text x="242" y="165" font-size="9" font-weight="bold" fill="#0F172A">3 items · 122,000 ETB</text>
+        <rect x="378" y="132" width="136" height="50" rx="10" fill="#ffffff" stroke="#10B981" stroke-width="1.2" />
+        <text x="388" y="150" font-size="10.5" font-weight="bold" fill="#10B981">Purchase Reports</text>
+        <text x="388" y="165" font-size="9" font-weight="bold" fill="#0F172A">2 orders · 122,000 ETB</text>
+        <rect x="524" y="132" width="136" height="50" rx="10" fill="#ffffff" stroke="#F59E0B" stroke-width="1.2" />
+        <text x="534" y="150" font-size="10.5" font-weight="bold" fill="#D97706">Sales Reports</text>
+        <text x="534" y="165" font-size="9" font-weight="bold" fill="#0F172A">2 invoices · 84,500 ETB</text>
+        <rect x="670" y="132" width="136" height="50" rx="10" fill="#ffffff" stroke="#2563EB" stroke-width="1.2" />
+        <text x="738" y="161" text-anchor="middle" font-size="10.5" font-weight="bold" fill="#2563EB">Recipe Reports</text>
+        <rect x="816" y="132" width="142" height="50" rx="10" fill="#2563EB" />
+        <text x="887" y="161" text-anchor="middle" font-size="10.5" font-weight="bold" fill="#ffffff">Financial P&amp;L</text>
+        <rect x="968" y="132" width="130" height="50" rx="10" fill="#ffffff" stroke="#64748B" stroke-width="1.2" />
+        <text x="1033" y="161" text-anchor="middle" font-size="10.5" font-weight="bold" fill="#475569">Audit Reports</text>
 
         <!-- P&L + Discount Summary Cards -->
         <rect x="232" y="196" width="206" height="72" rx="10" fill="#ffffff" stroke="#2563EB" stroke-width="1.3" />
