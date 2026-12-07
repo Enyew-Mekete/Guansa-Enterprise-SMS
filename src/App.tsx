@@ -32,22 +32,6 @@ const queryClient = new QueryClient({
   },
 });
 
-const DEFAULT_ROUTE_ORDER: Array<{module: ModuleKey; path: string}> = [
-  {module: 'sales', path: '/sales'},
-  {module: 'products', path: '/products'},
-  {module: 'inventory', path: '/inventory'},
-  {module: 'purchases', path: '/purchases'},
-  {module: 'requisitions', path: '/raw-materials'},
-  {module: 'recipes', path: '/recipes'},
-  {module: 'categories', path: '/categories'},
-  {module: 'reports', path: '/reports'},
-  {module: 'alerts', path: '/alerts'},
-  {module: 'roles', path: '/roles'},
-  {module: 'users', path: '/users'},
-  {module: 'auditLogs', path: '/audit-logs'},
-  {module: 'settings', path: '/settings'},
-];
-
 const ModuleGuard: React.FC<{
   module: ModuleKey;
   children: React.ReactNode;
@@ -76,21 +60,7 @@ const ModuleGuard: React.FC<{
   return <>{children}</>;
 };
 
-const DefaultHomeRoute: React.FC = () => {
-  const {can} = useAuth();
-  if (can('dashboard', 'view')) {
-    return <DashboardPage />;
-  }
-  const fallback = DEFAULT_ROUTE_ORDER.find((r) => can(r.module, 'view'));
-  if (fallback) {
-    return <Navigate to={fallback.path} replace />;
-  }
-  return (
-    <ModuleGuard module="dashboard">
-      <DashboardPage />
-    </ModuleGuard>
-  );
-};
+const DefaultHomeRoute: React.FC = () => <DashboardPage />;
 
 const AppRoutes: React.FC = () => {
   const {token, user, isLoading} = useAuth();

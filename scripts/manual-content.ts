@@ -159,16 +159,157 @@ export const SYSTEM_SPECIAL_CASES: SpecialCaseGuide[] = [
       'Adding ingredients auto-calculates Batch Cost & Unit Cost and suggests that cost as the initial Selling Price. You may increase, lower, or clear Selling Price to enter any manual price with an instant +Profit (green), Break-Even, or -Loss (red) preview; clicking "Use Cost Price" resets Selling Price back to the latest purchase-derived ingredient cost.',
   },
   {
-    optionOrRule: 'Manual Override Checkbox',
-    moduleLocation: 'Recipes -> Prepare & Sales & POS -> Checkout',
+    optionOrRule: 'Conditional Manual Override Checkbox (Recipes -> Prepare Recipe Batch into Products)',
+    moduleLocation: 'Recipes -> Prepare Batch & Sales & POS -> Checkout',
     purposeAndBehavior:
-      'Shown ONLY when the user\'s Role grants the Special Privilege "Manual Recipe Override". Checking it permits preparing a recipe batch or completing a POS sale even when raw material or prepared product stock is insufficient, recording an explicit override flag in Audit Logs.',
+      'Shown ONLY when the user\'s Role grants the Special Privilege "Manual Recipe Raw Material Override". On "Prepare Recipe Batch into Products", this checkbox is ONLY clickable when at least one ingredient is empty (0) or missing/short in Available Raw Material — when all ingredients already exist sufficiently in Available Raw Material, the checkbox is automatically disabled (unclickable). Enabling it notifies which Product and empty Raw Material were overridden, leaves branch warehouse store stock and future restocks untouched, and records an entry in Override History.',
+  },
+  {
+    optionOrRule: 'Partial & Selective Stock Receipt Acceptance (Inspect Stock Receipt)',
+    moduleLocation: 'Inventory -> Stock Receive Queue -> Review & Receive',
+    purposeAndBehavior:
+      'Inside "Inspect Stock Receipt", checkboxes and "Accept Now Qty" inputs allow accepting either ALL remaining quantities ("Accept All & Post Stock" -> RECEIVED) OR selecting specific purchased raw materials and partial quantities ("Accept Selected / Partial" -> PARTIALLY_RECEIVED). Only the accepted quantities increment branch stock and create batches; remaining quantities stay queued for follow-up receipts.',
+  },
+  {
+    optionOrRule: 'Raw Material Queue in Inventory (Sales Officer Requisition Approval)',
+    moduleLocation: 'Sidebar: Inventory -> Raw Material Queue (after Stock Receive Queue, before Receive Stock)',
+    purposeAndBehavior:
+      'Brings Sales Officer raw material requests (REQ-*) directly into the Inventory module so Inventory Officers (with inventory:update) can check live warehouse store availability, "Approve & Issue" from branch stock into Available Raw Material (ALC-*), Reject requests, or (with special privilege) Edit/Reverse approved issues.',
+  },
+  {
+    optionOrRule: 'Universal Role-Scoped Dashboard vs "All" Full Executive Dashboard',
+    moduleLocation: 'Roles -> Dashboard Row & Top Sidebar -> Dashboard',
+    purposeAndBehavior:
+      'Every authenticated user has access to Dashboard in the sidebar scoped strictly to their assigned modules and branches. Checking Dashboard -> View (or default login) shows only the KPIs, pipeline, alerts, and charts matching that user\'s role; checking all 5 Dashboard checkboxes ("All") grants the full Super Admin Executive Dashboard across all operational analytics.',
   },
   {
     optionOrRule: 'Finish Batch (ALC-*) & Consolidated Active Allocations',
     moduleLocation: 'Raw Materials -> Available Raw Material / My Usage',
     purposeAndBehavior:
       'Approving multiple requests for the same (User + Product + Branch) while an active batch exists automatically merges the new qty into that consolidated balance; distinct products stay separate ALC-* batches. Clicking "Finish Batch" settles the batch by recording Returned Qty and classifying variance as NORMAL (0), LOSS (Red, triggers Variance Loss alert), or MORE (Green).',
+  },
+];
+
+export interface PrivilegeAndToggleGuide {
+  name: string;
+  category: 'Special Privilege' | 'System On/Off Toggle';
+  location: string;
+  whenOn: string;
+  whenOff: string;
+}
+
+export const SPECIAL_PRIVILEGES_AND_TOGGLES_GUIDE: PrivilegeAndToggleGuide[] = [
+  {
+    name: '1. Reset User Passwords (resetPassword)',
+    category: 'Special Privilege',
+    location: 'Roles -> Special Administrative Actions',
+    whenOn: 'User can open Reset Password in Users Management, set a temporary password, and force mandatory password change on the target user\'s next sign-in.',
+    whenOff: 'Reset Password button and endpoint (/users/:id/reset-password) are blocked even if User Update is enabled.',
+  },
+  {
+    name: '2. Manage Users & Lockout (manageUsers)',
+    category: 'Special Privilege',
+    location: 'Roles -> Special Administrative Actions',
+    whenOn: 'User can toggle staff accounts Active/Disabled, clear failed-login lockouts, and reassign branch access scopes (Single / Selected / All).',
+    whenOff: 'Account lockout clearing, status toggle, and privileged user provisioning routes are restricted.',
+  },
+  {
+    name: '3. Manual Recipe Raw Material Override (manualRecipeOverride)',
+    category: 'Special Privilege',
+    location: 'Roles -> Special Administrative Actions',
+    whenOn: 'Unlocks Manual Override checkbox on Recipes -> Prepare (clickable ONLY when Available Raw Material is empty/short) and POS Checkout without touching warehouse store stock.',
+    whenOff: 'Override checkbox is hidden/disabled and backend strictly enforces positive Available Raw Material balances.',
+  },
+  {
+    name: '4. View All Staff Raw Material Allocations & Variance (viewAllStockAllocations)',
+    category: 'Special Privilege',
+    location: 'Roles -> Special Administrative Actions',
+    whenOn: 'Manager/Supervisor can inspect all staff ALC-* batches, My Usage tabs, and Loss/Normal/More variance charts across allowed branches.',
+    whenOff: 'User sees only their own personal raw material requisitions and allocations (unless granted Requisitions/Inventory Update or Reports View).',
+  },
+  {
+    name: '5. Reverse & Edit Approved Raw Material Requests (manageApprovedRequisitions)',
+    category: 'Special Privilege',
+    location: 'Roles -> Special Administrative Actions',
+    whenOn: 'Unlocks Edit Approved and Reverse buttons on APPROVED requisitions in Inventory -> Raw Material Queue & Raw Materials -> Requisition Queue, reconciling stock atomically.',
+    whenOff: 'Approved raw material requests become immutable once issued (cannot be edited or reversed).',
+  },
+  {
+    name: 'Dashboard Module "All" Toggle (5 Action Checkboxes)',
+    category: 'System On/Off Toggle',
+    location: 'Roles -> Dynamic Role & RBAC Matrix -> Dashboard Row',
+    whenOn: 'All 5 checks (View, Add, Edit, Delete, Export) unlock the complete Super Admin Executive Dashboard across all operational KPIs and analytics.',
+    whenOff: 'Partial or View-only access renders a Role-Scoped Workspace Dashboard displaying strictly the KPIs/charts for that user\'s permitted modules.',
+  },
+  {
+    name: 'Inspect Stock Receipt — Line Checkboxes & Accept All vs Selected',
+    category: 'System On/Off Toggle',
+    location: 'Inventory -> Stock Receive Queue -> Review & Receive',
+    whenOn: 'Checking items allows partial or selective receipt ("Accept Selected / Partial" -> PARTIALLY_RECEIVED) or full posting ("Accept All & Post Stock" -> RECEIVED).',
+    whenOff: 'Unchecked purchase lines remain in the queue for subsequent delivery inspections without incrementing stock.',
+  },
+  {
+    name: 'Manual Override (Recipes -> Prepare Recipe Batch)',
+    category: 'System On/Off Toggle',
+    location: 'Recipes -> Prepare Recipe Batch into Products Modal',
+    whenOn: 'Produces finished Product batches even when Available Raw Material is empty/short; notifies Product + empty ingredients, leaves warehouse store untouched, and logs to Override History.',
+    whenOff: 'Disabled (unclickable) whenever Available Raw Material has enough ingredients, or prevents production from empty stock when unchecked.',
+  },
+  {
+    name: 'Direct POS Sale (No Recipe Needed)',
+    category: 'System On/Off Toggle',
+    location: 'Products -> + Add / Edit Product',
+    whenOn: 'Product (e.g., Packed Water, bottled beverage) sells directly at POS Checkout as soon as branch stock > 0 without needing a recipe.',
+    whenOff: 'Requires a prepared Recipe batch or keeps packaged raw-backed stock internal until enabled.',
+  },
+  {
+    name: 'Track Batch & Expiry Dates',
+    category: 'System On/Off Toggle',
+    location: 'Products -> + Add / Edit Product',
+    whenOn: 'Enforces FEFO batch tracking, displays shelf-life expiry dates, and triggers Pre-Expiry / High-Qty alerts.',
+    whenOff: 'Treats material as non-expiring bulk stock with no expiry alert triggers.',
+  },
+  {
+    name: 'Finished / Menu Item (Recipe Eligible)',
+    category: 'System On/Off Toggle',
+    location: 'Products -> + Add / Edit Product',
+    whenOn: 'Lists the item strictly in Products & Sales/POS (never in Raw Material Warehouse Inventory or Branch Transfers).',
+    whenOff: 'Keeps item classified as a Raw Material managed under Inventory, Purchases, and Raw Materials Module.',
+  },
+  {
+    name: 'Apply to All Branches',
+    category: 'System On/Off Toggle',
+    location: 'Recipes -> + Create / Edit Recipe',
+    whenOn: 'Makes the recipe and finished product available for preparation and POS checkout across every branch.',
+    whenOff: 'Reveals branch checkboxes so recipes apply exclusively to selected branch locations.',
+  },
+  {
+    name: 'Require Dual-Channel OTP (Global & Per-User Switch)',
+    category: 'System On/Off Toggle',
+    location: 'Settings -> Security & Users -> Create / Edit User',
+    whenOn: 'Requires a 6-digit Email + Ethiopian SMS OTP verification code after password check before issuing a session token.',
+    whenOff: 'Allows direct JWT login with Username/Email and Password (for trusted non-OTP roles when permitted).',
+  },
+  {
+    name: 'User Account Active / Disabled Toggle',
+    category: 'System On/Off Toggle',
+    location: 'Users Management -> Table / Cards Row Action',
+    whenOn: 'User can sign in normally and operate within assigned role and branch scope.',
+    whenOff: 'Immediately blocks login and invalidates session access without deleting historical audit records.',
+  },
+  {
+    name: 'Show / Hide Analytics Toggle',
+    category: 'System On/Off Toggle',
+    location: 'Purchases & Sales Modules (Top Filter Bar)',
+    whenOn: 'Expands interactive revenue, payment, supplier, and branch comparison charts above the operational table.',
+    whenOff: 'Defaults to collapsed (hidden) for fast, uncluttered POS Checkout and Purchase Order tables.',
+  },
+  {
+    name: 'Theme Light / Dark Mode & Alerts Channel Switches',
+    category: 'System On/Off Toggle',
+    location: 'Top Bar Sun/Moon Icon & Settings -> Alerts / General',
+    whenOn: 'Toggles crisp dark-slate theme polarity, email/SMS/dashboard alert delivery, and Stock Health rule thresholds dynamically across all pages.',
+    whenOff: 'Restores clean light mode polarity or suppresses non-essential external alert channels per configured rule.',
   },
 ];
 
@@ -189,13 +330,13 @@ export const SYSTEM_ROLE_SUMMARY: Array<{
   },
   {
     role: 'Store Manager / Stock Controller',
-    purpose: 'Manages branch stock, verifies purchases in Stock Receive Queue, handles branch transfers, and approves raw material requests.',
-    keyModules: 'Inventory (Stock Receive Queue), Raw Materials (Approve/Issue), Products, Recipes, Alerts',
+    purpose: 'Manages branch stock, accepts full or partial deliveries in Stock Receive Queue, handles branch transfers, and approves raw material requests in Raw Material Queue.',
+    keyModules: 'Inventory (Stock Receive Queue & Raw Material Queue), Products, Recipes, Alerts, Role Dashboard',
   },
   {
     role: 'Inventory Officer',
-    purpose: 'Verifies and confirms Purchasing Officer records in Stock Receive Queue, approves raw material requisitions, and manages batches & transfers.',
-    keyModules: 'Inventory (Stock Receive Queue), Products, Categories, Raw Materials (Approve/Issue)',
+    purpose: 'Verifies and accepts full or partial Purchasing Officer deliveries in Stock Receive Queue, approves Sales Officer requests in Inventory -> Raw Material Queue, and manages batches & transfers.',
+    keyModules: 'Inventory (Stock Receive Queue, Raw Material Queue, Receive, Transfer), Products, Categories, Role Dashboard',
   },
   {
     role: 'Purchasing Officer',
@@ -276,15 +417,15 @@ export const MODULE_GUIDE_SECTIONS: ModuleGuideSection[] = [
     title: 'Dashboard — Enterprise SMS & Role-Scoped Operations Center',
     subtitle: 'Enterprise SMS Dashboard (75/75 Privileges), Dynamic Role Dashboards, 6-Card Sparkline Row 1 & Balanced Analytics',
     overview:
-      'Every authenticated user lands on a true role-based Dashboard tailored dynamically to their permissions. Removing all Dashboard privileges hides Dashboard from the sidebar and redirects login directly to the role\'s first permitted module (such as Sales & POS for a Cashier). Granting Dashboard -> View renders a Role-Related Dashboard scoped only to permitted modules and branches, while granting all 5 Dashboard privileges (View, Add, Edit, Delete, Export) unlocks the full Enterprise SMS Dashboard across all KPIs and charts. Row 1 renders up to 6 critical KPI cards with larger color-coded icons, higher visual prominence on Revenue and Inventory Value, warning highlights on Low Stock and Pending Receipts, trend percentages, and inline 7-day sparkline charts in an adaptive zero-gap layout.',
-    rolesSummary: 'No Dashboard Priv -> Hidden & Auto-Redirect · Dashboard View -> Role-Based · All 5 Dashboard Privs -> Full Executive Dashboard',
+      'Every authenticated user accesses Dashboard in the sidebar, dynamically scoped to their assigned role permissions and permitted branches. Roles with Dashboard -> View (or standard operational permissions) see a Role-Related Workspace Dashboard displaying KPIs, receipt pipeline stages, alerts, and charts ONLY for modules their role can access, while granting all 5 Dashboard checkboxes (View, Add, Edit, Delete, Export — i.e., "All") unlocks the full Executive Operations Dashboard across every module. Row 1 renders up to 6 critical KPI cards with larger color-coded icons, higher visual prominence on Revenue and Inventory Value, warning highlights on Low Stock and Pending Receipts, trend percentages, and inline 7-day sparkline charts.',
+    rolesSummary: 'Visible to All Authenticated Users · Partial Privileges -> Role-Scoped Dashboard · All 5 Dashboard Privs ("All") -> Full Executive Dashboard',
     screenKey: 'dashboard',
     actions: [
       {
-        action: '3-Tier Dashboard Access Control (Hidden / Role-Based / Full Executive)',
-        permission: 'Roles -> Dashboard Privileges',
+        action: 'Role-Scoped Workspace vs. Full Executive Dashboard ("All")',
+        permission: 'All Users (Role-Scoped) · All 5 Dashboard Privs (Full Executive)',
         steps:
-          'Uncheck all Dashboard checkboxes to hide Dashboard and auto-redirect staff to their primary workspace. Grant Dashboard -> View for a Role-Related View scoped to the role\'s permitted modules, or toggle "All" on the Dashboard row to grant full Enterprise SMS Dashboard analytics across all modules.',
+          'Every signed-in user sees Dashboard in the sidebar showing strictly the KPIs, receipts, alerts, and charts matching their assigned module permissions and branch scope (e.g., an Inventory Officer sees Stock & Receipt KPIs, while a Cashier sees POS/Sales metrics). Turning ON all 5 Dashboard checkboxes ("All") grants full Super Admin Executive Dashboard visibility.',
       },
       {
         action: 'Quick Role Actions Bar, Receipt Pipeline & Balanced Charts Grid',
@@ -388,16 +529,22 @@ export const MODULE_GUIDE_SECTIONS: ModuleGuideSection[] = [
     title: 'Raw Materials Inventory, Batches, Stock Receive Queue & Branch Transfers',
     subtitle: 'Raw-Materials-Only Stock Registry (With Category), Available-Stock Transfers & Stock Receive Queue',
     overview:
-      'Monitors real-time Raw Material stock quantities, Category classification, batches, movements, transfers, and cost valuation across every branch. Inventory strictly tracks Raw Materials only — finished or recipe-created products live exclusively in Products and POS and never appear on the Inventory page. Stock entry and movement actions (Stock Receive Queue, Receive Stock, Stock Transfer, Stock Out / Adjustment) are accessed from the Inventory dropdown in the left sidebar. Newly created supplier purchases enter the Stock Receive Queue as Pending Verification and increment branch raw-material stock once confirmed by an Inventory Officer.',
-    rolesSummary: 'Module: Inventory · Actions: View, Create (Receive), Update (Verify / Confirm Receipt / Reject / Transfer / Out), Export',
+      'Monitors real-time Raw Material stock quantities, Category classification, batches, movements, transfers, and cost valuation across every branch. Inventory strictly tracks Raw Materials only — finished or recipe-created products live exclusively in Products and POS and never appear on the Inventory page. The Inventory dropdown in the left sidebar includes Stock Overview, Purchase Requests, Stock Receive Queue, Raw Material Queue (located right after Stock Receive Queue and before Receive Stock), Receive Stock, Stock Transfer, and Stock Out / Adjustment. Incoming supplier purchases support both full and partial line-by-line acceptance before posting into warehouse stock.',
+    rolesSummary: 'Module: Inventory · Actions: View, Create (Receive), Update (Verify / Partial or Full Receipt / Raw Material Queue Approve & Reject / Transfer / Out), Export',
     screenKey: 'inventory',
     secondaryScreenKey: 'receiveQueue',
     actions: [
       {
-        action: 'Stock Receive Queue — Mandatory Review Before Verify',
+        action: 'Stock Receive Queue — Full or Partial Purchase Acceptance (Inspect Stock Receipt)',
         permission: 'Inventory -> Update',
         steps:
-          'Open Inventory -> Stock Receive Queue in the sidebar. Click "Review & Verify" on any incoming purchase receipt to inspect supplier, PRO reference, material names, quantities, unit costs, batch numbers, expiry dates, and attached documents inside the inspection modal. Only after reviewing can the Inventory Officer click "Verify Details", "Confirm Receipt & Post Stock", or "Reject" with a reason.',
+          'Open Inventory -> Stock Receive Queue in the sidebar and click "Review & Receive" / "Receive Remaining". Inspect supplier, PRO reference, material quantities, unit costs, batch/expiry details, and attachments. You may verify details first, check selected raw material rows and enter custom "Accept Now Qty" values to post a partial receipt ("Accept Selected / Partial" -> PARTIALLY_RECEIVED), or click "Accept All & Post Stock" (RECEIVED). Only accepted quantities increment branch stock; unreceived balances remain in the queue for subsequent deliveries.',
+      },
+      {
+        action: 'Raw Material Queue — Approve / Reject Sales Officer Requests from Stock',
+        permission: 'Inventory -> Update (View for read-only inspection)',
+        steps:
+          'Open Inventory -> Raw Material Queue (directly after Stock Receive Queue and before Receive Stock in the sidebar). Review Sales Officer raw material requests alongside live Branch Warehouse availability, then click "Approve & Issue" to deduct approved qty from branch stock into Available Raw Material (ALC-*), or "Reject" with review notes. Roles with Special Privilege "Reverse & Edit Approved Raw Material Requests" can also Edit or Reverse approved requests.',
       },
       {
         action: 'Receive Stock (GRN / Supplier Intake — Sidebar: Inventory -> Receive Stock)',
@@ -513,10 +660,10 @@ export const MODULE_GUIDE_SECTIONS: ModuleGuideSection[] = [
           'Toggle between the sortable Recipes Table and Card Grid, and click "Breakdown" on any recipe to inspect per-ingredient unit costs, cost share percentages, suggested vs. active selling price, and net margin.',
       },
       {
-        action: 'Prepare Recipe Batch & Manual Recipe Raw Material Override',
+        action: 'Prepare Recipe Batch & Conditional Manual Recipe Raw Material Override',
         permission: 'Recipes -> Update or Create / Special -> Manual Recipe Raw Material Override',
         steps:
-          'Click "Prepare" to deduct ingredients from Available Raw Material into Products (PRODUCTION_IN). When ingredients are empty or insufficient and your role holds "Manual Recipe Raw Material Override", enabling the Override checkbox notifies clearly with the exact finished Product and empty Raw Material names, leaves main store stock and future restocks untouched (never deducting prior shortfalls later), logs the batch in Production & Manual Override History, and tags the product for filtering under Products -> Override Products.',
+          'Click "Prepare" to deduct ingredients from Available Raw Material into Products (PRODUCTION_IN). The "Manual Override" checkbox is ONLY clickable when at least one ingredient in Available Raw Material is empty (0), missing, or insufficient for the batch — if all ingredients exist sufficiently in Available Raw Material, Manual Override stays disabled (unclickable). When enabled on empty/short materials, the system alerts with the exact Product and empty Raw Material names, leaves warehouse store stock and future restocks untouched, logs the batch in Production & Manual Override History, and tags the product for filtering under Products -> Override Products.',
       },
       {
         action: 'Edit Recipe & "Use Cost Price" Reset Button',
@@ -629,10 +776,10 @@ export const MODULE_GUIDE_SECTIONS: ModuleGuideSection[] = [
   {
     id: 'alerts',
     number: '11',
-    title: 'Alerts & Automated Reorder Triggers',
-    subtitle: '4 Clickable KPI Cards, Table & Card Grid Views, Quick Reorder & RBAC Scoping',
+    title: 'Alerts & Stock Reorder Triggers',
+    subtitle: '4 Clickable KPI Cards, Table & Card Grid Views, Stock-Only Reorder Action & RBAC Scoping',
     overview:
-      'Automatically generates operational and security alerts according to Inventory & Alert settings and enforces strict RBAC visibility across the Alerts page, header notification bell, and backend APIs. Displays 4 clickable KPI Cards (Unread Alerts, Critical Alerts, Stock & Reorder, Expiry & Governance) and supports switching between a sortable Alerts Table and a 3-column Card Grid with one-click Quick Reorder.',
+      'Automatically generates operational and security alerts according to Inventory & Alert settings and enforces strict RBAC visibility across the Alerts page, header notification bell, and backend APIs. Displays 4 clickable KPI Cards (Unread Alerts, Critical Alerts, Stock & Reorder, Expiry & Governance) and switches between a sortable Alerts Table and a 3-column Card Grid. The one-click "Reorder" action appears strictly on Low Stock, Out of Stock, and Reorder Trigger alerts (excluded from Expiry & Governance alerts).',
     rolesSummary: 'Module: Alerts · RBAC-Scoped Visibility · Actions: View, Update (Mark Read), Export',
     screenKey: 'alerts',
     actions: [
@@ -640,7 +787,7 @@ export const MODULE_GUIDE_SECTIONS: ModuleGuideSection[] = [
         action: 'Filter via 4 KPI Cards, Dropdowns & Table / Cards Toggle',
         permission: 'Alerts -> View / Role & Branch Scoped',
         steps:
-          'Click any of the 4 KPI cards or use the Category and Branch filters. Switch between Table View (sticky sortable columns for Title, Type, Severity, Branch, Status, Created, Actions) and Cards View, or click "Quick Reorder" / "Configure Alert Rules".',
+          'Click any of the 4 KPI cards (Unread, Critical, Stock & Reorder, Expiry & Governance) or use the Category and Branch filters. Switch between Table View and Cards View; Low Stock / Out of Stock alerts provide a direct "Reorder" button to open a Purchase Request, while Expiry & Governance alerts show only Mark Read acknowledgement.',
       },
       {
         action: 'High-Qty Pre-Expiry Alert Cadence & Repeat Interval Policy',
@@ -667,10 +814,10 @@ export const MODULE_GUIDE_SECTIONS: ModuleGuideSection[] = [
     screenKey: 'roles',
     actions: [
       {
-        action: 'Define & Edit Roles in Cards (Default) or Table View',
+        action: 'Define & Edit Roles, Universal Dashboard Scope & All 5 Special Privileges',
         permission: 'Roles -> Create / Update',
         steps:
-          'Roles opens in Cards View by default. Click "+ Define New Role" or Edit on any role card/row to configure Role Name, Description, Role OTP Expiration Minutes, all 14 module action checkboxes (including 3-tier Dashboard access), and all 5 special privileges.',
+          'Roles opens in Cards View by default. Click "+ Define New Role" or Edit on any role to configure Role Name, Description, Role OTP Expiration Minutes, the 14-module matrix (every user receives a Role-Scoped Dashboard, while selecting "All" 5 checkboxes on Dashboard unlocks the Full Executive Dashboard), and the 5 documented Special Administrative Actions (Reset User Passwords, Manage Users & Lockout, Manual Recipe Raw Material Override, View All Staff Raw Material Allocations & Variance, Reverse & Edit Approved Raw Material Requests).',
       },
       {
         action: 'Confirm Delete Custom Role & Paginate Directory',

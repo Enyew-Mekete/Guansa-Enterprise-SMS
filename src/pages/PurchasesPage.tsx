@@ -95,6 +95,10 @@ const STATUS_BADGE: Record<
     label: 'Verified (Ready)',
     tone: 'primary',
   },
+  PARTIALLY_RECEIVED: {
+    label: 'Partially Received',
+    tone: 'warning',
+  },
   RECEIVED: {
     label: 'Received (In Stock)',
     tone: 'success',
@@ -423,7 +427,10 @@ export const PurchasesPage: React.FC = () => {
   const counters = useMemo(() => {
     const draft = branchScoped.filter((p) => p.status === 'DRAFT');
     const pendingReceipts = branchScoped.filter(
-      (p) => p.status === 'PENDING_VERIFICATION' || p.status === 'VERIFIED'
+      (p) =>
+        p.status === 'PENDING_VERIFICATION' ||
+        p.status === 'VERIFIED' ||
+        p.status === 'PARTIALLY_RECEIVED'
     );
     const received = branchScoped.filter((p) => (p.status || 'RECEIVED') === 'RECEIVED');
     const rejected = branchScoped.filter((p) => p.status === 'REJECTED');
@@ -443,7 +450,13 @@ export const PurchasesPage: React.FC = () => {
     return branchScoped.filter((p) => {
       const status = p.status || 'RECEIVED';
       if (statusTab === 'PENDING_RECEIPTS') {
-        if (status !== 'PENDING_VERIFICATION' && status !== 'VERIFIED') return false;
+        if (
+          status !== 'PENDING_VERIFICATION' &&
+          status !== 'VERIFIED' &&
+          status !== 'PARTIALLY_RECEIVED'
+        ) {
+          return false;
+        }
       } else if (statusTab !== 'ALL' && status !== statusTab) {
         return false;
       }
@@ -1452,6 +1465,7 @@ export const PurchasesPage: React.FC = () => {
           <option value="PENDING_RECEIPTS">Pending Stock Receipts (Queue)</option>
           <option value="PENDING_VERIFICATION">Pending Verification</option>
           <option value="VERIFIED">Verified</option>
+          <option value="PARTIALLY_RECEIVED">Partially Received</option>
           <option value="RECEIVED">Received (In Stock)</option>
           <option value="REJECTED">Rejected</option>
           <option value="DRAFT">Drafts</option>
@@ -1552,11 +1566,19 @@ export const PurchasesPage: React.FC = () => {
                     </td>
                     <td className="text-right font-mono tabular-nums text-xs text-slate-900 dark:text-white whitespace-nowrap">
                       <div className="space-y-1">
-                        {lineInfos.map(({item, info}, i) => (
-                          <div key={i} className="font-semibold">
-                            {item.quantity} {info.unit}
-                          </div>
-                        ))}
+                        {lineInfos.map(({item, info}, i) => {
+                          const recQty =
+                            status === 'RECEIVED'
+                              ? item.quantity
+                              : Number(item.receivedQuantity ?? 0);
+                          return (
+                            <div key={i} className="font-semibold">
+                              {status === 'PARTIALLY_RECEIVED'
+                                ? `${recQty}/${item.quantity} ${info.unit}`
+                                : `${item.quantity} ${info.unit}`}
+                            </div>
+                          );
+                        })}
                       </div>
                     </td>
                     <td className="text-xs text-slate-900 dark:text-white whitespace-nowrap">
@@ -2282,7 +2304,9 @@ export const PurchasesPage: React.FC = () => {
                           </div>
                         </td>
                         <td className="py-2 px-3 text-right font-mono tabular-nums">
-                          {item.quantity} {info.unit}
+                          {viewing.status === 'PARTIALLY_RECEIVED'
+                            ? `${Number(item.receivedQuantity ?? 0)} / ${item.quantity} ${info.unit}`
+                            : `${item.quantity} ${info.unit}`}
                         </td>
                         <td className="py-2 px-3 text-right font-mono tabular-nums">
                           {item.unitCost.toLocaleString()}

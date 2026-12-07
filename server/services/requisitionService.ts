@@ -736,21 +736,29 @@ export function produceRecipeBatch(params: {
   };
 
   // Pre-validate against Available Raw Material (never deduct directly from main Store)
+  let hasAnyAvailableGap = false;
   for (const ing of recipe.ingredients) {
     const ingProd = db.products.find((p) => p.id === ing.ingredientId && !p.deletedAt);
-    if (!ingProd) continue;
+    if (!ingProd) {
+      hasAnyAvailableGap = true;
+      continue;
+    }
     const needed = Number((ing.quantity * count).toFixed(4));
     const allocPool = getAllocPool(ingProd.id);
     const allocAvail = Number(
       allocPool.reduce((s, a) => s + a.remainingQty, 0).toFixed(4)
     );
-    if (!params.manualOverride && allocAvail + 0.0001 < needed) {
-      throw new Error(
-        `Insufficient Available Raw Material for ${ingProd.name}: needs ${needed} ${ingProd.unit}, Available Raw Material ${allocAvail} ${ingProd.unit}. Request stock via Raw Materials or enable Manual Override.`
-      );
+    if (allocPool.length === 0 || allocAvail <= 0 || allocAvail + 0.0001 < needed) {
+      hasAnyAvailableGap = true;
+      if (!params.manualOverride) {
+        throw new Error(
+          `Insufficient Available Raw Material for ${ingProd.name}: needs ${needed} ${ingProd.unit}, Available Raw Material ${allocAvail} ${ingProd.unit}. Request stock via Raw Materials or enable Manual Override.`
+        );
+      }
     }
   }
 
+  const effectiveManualOverride = Boolean(params.manualOverride) && hasAnyAvailableGap;
   const ref = `PRD-${Date.now().toString().slice(-6)}`;
   const nowIso = new Date().toISOString();
   const producedUnits = Number((recipe.outputYieldQty * count).toFixed(3));
@@ -780,7 +788,7 @@ export function produceRecipeBatch(params: {
         saleId: ref,
         invoiceNumber: ref,
         finishedProductId: finished.id,
-        finishedProductName: `${finished.name} (Prepared${params.manualOverride ? ' · Manual Override' : ''})`,
+        finishedProductName: `${finished.name} (Prepared${effectiveManualOverride ? ' · Manual Override' : ''})`,
         finishedQty: producedUnits,
         ingredientUsedQty: Number(take.toFixed(4)),
         createdAt: nowIso,
@@ -835,7 +843,7 @@ export function produceRecipeBatch(params: {
     branchId: targetBranch,
     delta: producedUnits,
     type: 'PRODUCTION_IN',
-    reason: params.manualOverride
+    reason: effectiveManualOverride
       ? `Prepared ${producedUnits} ${recipe.outputUnit} from recipe ${recipe.name} (Manual Override)`
       : `Prepared ${producedUnits} ${recipe.outputUnit} from recipe ${recipe.name}`,
     reference: ref,
@@ -845,7 +853,7 @@ export function produceRecipeBatch(params: {
 
   const emptyIngredientNames = emptyRawMaterials.map((e) => e.ingredientName);
   const emptyListText = emptyIngredientNames.join(', ');
-  const overrideWarning = params.manualOverride
+  const overrideWarning = effectiveManualOverride
     ? emptyListText
       ? `You prepared/produced ${finished.name} with empty Raw Material(s): ${emptyListText}`
       : `You prepared/produced ${finished.name} using Manual Override from empty Raw Materials`
@@ -862,7 +870,7 @@ export function produceRecipeBatch(params: {
     batchesProduced: Number(count.toFixed(4)),
     unitsProduced: producedUnits,
     outputUnit: recipe.outputUnit,
-    manualOverride: Boolean(params.manualOverride),
+    manualOverride: effectiveManualOverride,
     emptyRawMaterials,
     warningMessage: overrideWarning,
     actorId: params.actorId,
@@ -872,7 +880,7 @@ export function produceRecipeBatch(params: {
   if (!Array.isArray(db.recipeProductions)) db.recipeProductions = [];
   db.recipeProductions.unshift(productionRecord);
 
-  if (params.manualOverride && db.config?.notifications?.dashboardAlerts !== false) {
+  if (effectiveManualOverride && db.config?.notifications?.dashboardAlerts !== false) {
     const branchName =
       db.branches.find((b) => b.id === targetBranch && !b.deletedAt)?.name || targetBranch;
     const emptyDetailList =

@@ -97,6 +97,12 @@ function normalizeAndValidatePurchaseItem(item: PurchaseItem): PurchaseItem {
     reorderLevel,
     trackExpiry: Boolean(item.trackExpiry ?? linkedProd?.trackExpiry ?? Boolean(item.expiryDate)),
     quantity: Number(qty.toFixed(4)),
+    receivedQuantity:
+      item.receivedQuantity !== undefined &&
+      item.receivedQuantity !== null &&
+      Number.isFinite(Number(item.receivedQuantity))
+        ? Math.max(0, Number(Number(item.receivedQuantity).toFixed(4)))
+        : 0,
     unitCost: Number(cost.toFixed(2)),
     batchNumber: item.batchNumber ? String(item.batchNumber).trim() : undefined,
     expiryDate: item.expiryDate || null,
@@ -400,8 +406,17 @@ export function rejectPurchaseRecord(params: {
   return pur;
 }
 
+export interface PurchaseReceiptAcceptanceInput {
+  index?: number;
+  productId?: string;
+  materialName?: string;
+  accepted?: boolean;
+  receiveQty?: number;
+}
+
 export function confirmPurchaseReceipt(params: {
   purchaseId: string;
+  acceptedItems?: PurchaseReceiptAcceptanceInput[];
   actorId: string;
   actorName: string;
 }): Purchase {
@@ -409,7 +424,7 @@ export function confirmPurchaseReceipt(params: {
   const pur = db.purchases.find((p) => p.id === params.purchaseId && !p.deletedAt);
   if (!pur) throw new Error('Purchase record not found');
   if (pur.status === 'RECEIVED') {
-    throw new Error('This purchase receipt has already been confirmed into inventory');
+    throw new Error('This purchase receipt has already been fully received into inventory');
   }
   if (pur.status === 'REJECTED' || pur.status === 'DRAFT') {
     throw new Error(`Cannot confirm stock receipt from ${pur.status} status`);
@@ -417,16 +432,65 @@ export function confirmPurchaseReceipt(params: {
 
   const nowIso = new Date().toISOString();
   const touchedIngredientIds = new Set<string>();
+  const hasExplicitSelection =
+    Array.isArray(params.acceptedItems) && params.acceptedItems.length > 0;
+  let receivedLinesCount = 0;
 
-  for (const item of pur.items) {
+  for (let idx = 0; idx < pur.items.length; idx++) {
+    const item = pur.items[idx];
+    const orderedQty = Number(item.quantity || 0);
+    const prevReceived = Number(item.receivedQuantity ?? 0);
+    const remainingQty = Math.max(0, Number((orderedQty - prevReceived).toFixed(4)));
+    if (remainingQty <= 0) continue;
+
+    let acceptNow = 0;
+    if (!hasExplicitSelection) {
+      acceptNow = remainingQty;
+    } else {
+      const match =
+        params.acceptedItems!.find((c) => c.index === idx) ||
+        params.acceptedItems!.find(
+          (c) =>
+            (c.productId && item.productId && c.productId === item.productId) ||
+            (c.materialName &&
+              item.materialName &&
+              c.materialName.trim().toLowerCase() === item.materialName.trim().toLowerCase())
+        );
+      if (match && match.accepted !== false) {
+        const rawQty =
+          match.receiveQty !== undefined && match.receiveQty !== null
+            ? Number(match.receiveQty)
+            : remainingQty;
+        if (!Number.isFinite(rawQty) || rawQty < 0) {
+          throw new Error(
+            `Invalid accepted quantity for "${item.materialName || item.productId || 'material'}"`
+          );
+        }
+        if (rawQty > remainingQty + 0.0001) {
+          throw new Error(
+            `Accepted quantity (${rawQty}) for "${
+              item.materialName || item.productId || 'material'
+            }" exceeds remaining unreceived quantity (${remainingQty})`
+          );
+        }
+        acceptNow = Number(Math.min(remainingQty, rawQty).toFixed(4));
+      }
+    }
+
+    if (acceptNow <= 0) continue;
+
+    receivedLinesCount += 1;
     const product = resolveOrCreateProductForPurchaseItem(item, nowIso);
     touchedIngredientIds.add(product.id);
     adjustProductStock({
       product,
       branchId: pur.branchId,
-      delta: item.quantity,
+      delta: acceptNow,
       type: 'PURCHASE_RECEIVE',
-      reason: `Verified & received purchase from ${pur.supplierName}`,
+      reason:
+        acceptNow < orderedQty
+          ? `Partially received (${acceptNow}/${orderedQty}) purchase from ${pur.supplierName}`
+          : `Verified & received purchase from ${pur.supplierName}`,
       reference: pur.grnNumber,
       batchNumber: item.batchNumber,
       actorId: params.actorId,
@@ -438,13 +502,18 @@ export function confirmPurchaseReceipt(params: {
         productId: product.id,
         branchId: pur.branchId,
         batchNumber: item.batchNumber || `BCH-${Date.now().toString().slice(-6)}`,
-        quantity: item.quantity,
+        quantity: acceptNow,
         unitCost: item.unitCost,
         receivedAt: nowIso,
         expiryDate: item.expiryDate || null,
         deletedAt: null,
       });
     }
+    item.receivedQuantity = Number((prevReceived + acceptNow).toFixed(4));
+  }
+
+  if (receivedLinesCount === 0) {
+    throw new Error('Select at least one material line with a positive quantity to receive into stock');
   }
 
   syncRecipesUsingIngredients(touchedIngredientIds, nowIso);
@@ -455,7 +524,10 @@ export function confirmPurchaseReceipt(params: {
     pur.verifiedBy = params.actorName;
     pur.verifiedAt = nowIso;
   }
-  pur.status = 'RECEIVED';
+  const allCompleted = pur.items.every(
+    (it) => Number(it.receivedQuantity ?? 0) + 0.0001 >= Number(it.quantity || 0)
+  );
+  pur.status = allCompleted ? 'RECEIVED' : 'PARTIALLY_RECEIVED';
   pur.confirmedById = params.actorId;
   pur.confirmedBy = params.actorName;
   pur.confirmedAt = nowIso;
@@ -514,14 +586,19 @@ export function updatePurchaseReceipt(params: {
   const nowIso = new Date().toISOString();
   const touchedIngredientIds = new Set<string>();
 
-  if (pur.status === 'RECEIVED') {
+  if (pur.status === 'RECEIVED' || pur.status === 'PARTIALLY_RECEIVED') {
+    const wasFullyReceived = pur.status === 'RECEIVED';
     for (const oldItem of pur.items) {
+      const prevRecQty = wasFullyReceived
+        ? Number(oldItem.receivedQuantity ?? oldItem.quantity)
+        : Number(oldItem.receivedQuantity ?? 0);
+      if (prevRecQty <= 0) continue;
       const product = db.products.find((p) => p.id === oldItem.productId && !p.deletedAt);
       if (!product) continue;
       adjustProductStock({
         product,
         branchId: pur.branchId,
-        delta: -oldItem.quantity,
+        delta: -prevRecQty,
         type: 'ADJUSTMENT',
         reason: `Reversal for purchase edit (${pur.grnNumber})`,
         reference: pur.grnNumber,
@@ -540,57 +617,73 @@ export function updatePurchaseReceipt(params: {
         if (existingBatch) {
           existingBatch.quantity = Math.max(
             0,
-            Number((existingBatch.quantity - oldItem.quantity).toFixed(4))
+            Number((existingBatch.quantity - prevRecQty).toFixed(4))
           );
         }
       }
     }
 
-    for (const item of normalizedItems) {
-      const product = resolveOrCreateProductForPurchaseItem(item, nowIso);
-      touchedIngredientIds.add(product.id);
-      totalAmount += item.quantity * item.unitCost;
-      adjustProductStock({
-        product,
-        branchId: params.branchId,
-        delta: item.quantity,
-        type: 'PURCHASE_RECEIVE',
-        reason: `Edited purchase from ${params.supplierName} (${pur.grnNumber})`,
-        reference: pur.grnNumber,
-        batchNumber: item.batchNumber,
-        actorId: params.actorId,
-        actorName: params.actorName,
-      });
-      if (item.batchNumber || item.expiryDate) {
-        const existingBatch = item.batchNumber
-          ? db.batches.find(
-              (b) =>
-                !b.deletedAt &&
-                b.productId === product.id &&
-                b.branchId === params.branchId &&
-                b.batchNumber === item.batchNumber
-            )
-          : undefined;
-        if (existingBatch) {
-          existingBatch.quantity = Number((existingBatch.quantity + item.quantity).toFixed(4));
-          existingBatch.unitCost = item.unitCost;
-          if (item.expiryDate !== undefined) {
-            existingBatch.expiryDate = item.expiryDate || null;
+    if (wasFullyReceived) {
+      for (const item of normalizedItems) {
+        const product = resolveOrCreateProductForPurchaseItem(item, nowIso);
+        touchedIngredientIds.add(product.id);
+        totalAmount += item.quantity * item.unitCost;
+        item.receivedQuantity = item.quantity;
+        adjustProductStock({
+          product,
+          branchId: params.branchId,
+          delta: item.quantity,
+          type: 'PURCHASE_RECEIVE',
+          reason: `Edited purchase from ${params.supplierName} (${pur.grnNumber})`,
+          reference: pur.grnNumber,
+          batchNumber: item.batchNumber,
+          actorId: params.actorId,
+          actorName: params.actorName,
+        });
+        if (item.batchNumber || item.expiryDate) {
+          const existingBatch = item.batchNumber
+            ? db.batches.find(
+                (b) =>
+                  !b.deletedAt &&
+                  b.productId === product.id &&
+                  b.branchId === params.branchId &&
+                  b.batchNumber === item.batchNumber
+              )
+            : undefined;
+          if (existingBatch) {
+            existingBatch.quantity = Number((existingBatch.quantity + item.quantity).toFixed(4));
+            existingBatch.unitCost = item.unitCost;
+            if (item.expiryDate !== undefined) {
+              existingBatch.expiryDate = item.expiryDate || null;
+            }
+          } else {
+            db.batches.unshift({
+              id: uid('batch'),
+              productId: product.id,
+              branchId: params.branchId,
+              batchNumber: item.batchNumber || `BCH-${Date.now().toString().slice(-6)}`,
+              quantity: item.quantity,
+              unitCost: item.unitCost,
+              receivedAt: nowIso,
+              expiryDate: item.expiryDate || null,
+              deletedAt: null,
+            });
           }
-        } else {
-          db.batches.unshift({
-            id: uid('batch'),
-            productId: product.id,
-            branchId: params.branchId,
-            batchNumber: item.batchNumber || `BCH-${Date.now().toString().slice(-6)}`,
-            quantity: item.quantity,
-            unitCost: item.unitCost,
-            receivedAt: nowIso,
-            expiryDate: item.expiryDate || null,
-            deletedAt: null,
-          });
         }
       }
+    } else {
+      // Previously PARTIALLY_RECEIVED: return to PENDING_VERIFICATION with 0 received so Inventory verifies updated quantities
+      for (const item of normalizedItems) {
+        totalAmount += Number(item.quantity) * Number(item.unitCost);
+        item.receivedQuantity = 0;
+      }
+      pur.status = 'PENDING_VERIFICATION';
+      pur.verifiedBy = undefined;
+      pur.verifiedById = undefined;
+      pur.verifiedAt = undefined;
+      pur.confirmedBy = undefined;
+      pur.confirmedById = undefined;
+      pur.confirmedAt = undefined;
     }
     syncRecipesUsingIngredients(touchedIngredientIds, nowIso);
   } else {
@@ -638,14 +731,19 @@ export function softDeletePurchaseRecord(params: {
   const pur = db.purchases.find((p) => p.id === params.purchaseId && !p.deletedAt);
   if (!pur) throw new Error('Purchase record not found');
 
-  if (pur.status === 'RECEIVED') {
+  if (pur.status === 'RECEIVED' || pur.status === 'PARTIALLY_RECEIVED') {
+    const wasFullyReceived = pur.status === 'RECEIVED';
     for (const oldItem of pur.items) {
+      const prevRecQty = wasFullyReceived
+        ? Number(oldItem.receivedQuantity ?? oldItem.quantity)
+        : Number(oldItem.receivedQuantity ?? 0);
+      if (prevRecQty <= 0) continue;
       const product = db.products.find((p) => p.id === oldItem.productId && !p.deletedAt);
       if (!product) continue;
       adjustProductStock({
         product,
         branchId: pur.branchId,
-        delta: -oldItem.quantity,
+        delta: -prevRecQty,
         type: 'ADJUSTMENT',
         reason: `Reversed stock from archived purchase (${pur.grnNumber})`,
         reference: pur.grnNumber,
@@ -664,7 +762,7 @@ export function softDeletePurchaseRecord(params: {
         if (existingBatch) {
           existingBatch.quantity = Math.max(
             0,
-            Number((existingBatch.quantity - oldItem.quantity).toFixed(4))
+            Number((existingBatch.quantity - prevRecQty).toFixed(4))
           );
         }
       }

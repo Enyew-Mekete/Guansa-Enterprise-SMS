@@ -255,21 +255,42 @@ transactionsRouter.put('/purchases/:id/confirm-receipt', requireAuth, requirePer
   if (!assertBranchAccess(req, res, existing.branchId)) return;
   try {
     const prevStatus = existing.status;
+    const prevReceivedByIdx = existing.items.map((it) => Number(it.receivedQuantity ?? 0));
+    const acceptedItems = Array.isArray(req.body?.acceptedItems)
+      ? req.body.acceptedItems
+      : undefined;
     const purchase = confirmPurchaseReceipt({
       purchaseId: req.params.id,
+      acceptedItems,
       actorId: req.authUser!.id,
       actorName: req.authUser!.fullName,
     });
     const branchName = db.branches.find((b) => b.id === purchase.branchId)?.name || purchase.branchId;
     const receivedSummary = purchase.items
-      .map((it) => `${it.materialName || it.productId} (+${it.quantity} ${it.unit || ''})`)
+      .map((it, idx) => {
+        const delta = Number(
+          (Number(it.receivedQuantity ?? it.quantity) - (prevReceivedByIdx[idx] ?? 0)).toFixed(4)
+        );
+        return delta > 0
+          ? `${it.materialName || it.productId} (+${delta}/${it.quantity} ${it.unit || ''})`
+          : null;
+      })
+      .filter(Boolean)
       .join(', ');
+    const eventLabel =
+      purchase.status === 'PARTIALLY_RECEIVED'
+        ? 'Partial Stock Receipt Confirmed'
+        : 'Stock Receipt Confirmed';
     addAuditLog({
-      eventName: 'Stock Receipt Confirmed',
-      description: `Confirmed stock receipt for ${purchase.grnNumber} (${prevStatus} → RECEIVED) into "${branchName}" (${receivedSummary}; Total: ${purchase.totalAmount.toLocaleString()} ETB). Raw material catalog, branch stock levels, batches & linked recipe costs updated.`,
+      eventName: eventLabel,
+      description: `Confirmed ${
+        purchase.status === 'PARTIALLY_RECEIVED' ? 'partial ' : ''
+      }stock receipt for ${purchase.grnNumber} (${prevStatus} → ${
+        purchase.status
+      }) into "${branchName}" (${receivedSummary}; GRN Total: ${purchase.totalAmount.toLocaleString()} ETB). Raw material catalog, branch stock levels, batches & linked recipe costs updated.`,
       actorId: req.authUser!.id,
       actorName: req.authUser!.fullName,
-      action: 'Stock Receipt Confirmed',
+      action: eventLabel,
       impactedEntity: purchase.grnNumber,
       module: 'Inventory',
       ...parseClientMeta(req),

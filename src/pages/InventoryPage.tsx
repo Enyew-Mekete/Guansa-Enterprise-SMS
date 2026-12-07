@@ -11,9 +11,11 @@ import {
   CalendarX2,
   CheckCircle2,
   ClipboardCheck,
+  ClipboardList,
   ClipboardPlus,
   Clock,
   Download,
+  Edit2,
   Eye,
   FileText,
   History,
@@ -22,6 +24,7 @@ import {
   Paperclip,
   Plus,
   Printer,
+  RotateCcw,
   Search,
   ShieldAlert,
   ShieldCheck,
@@ -40,6 +43,7 @@ import type {
   PurchaseRequestItem,
   PurchaseRequestStatus,
   PurchaseStatus,
+  StockRequisition,
 } from '../types/index.ts';
 import {
   AttachmentViewerModal,
@@ -72,6 +76,7 @@ type InventoryTab =
   | 'current'
   | 'purchaseRequests'
   | 'receiveQueue'
+  | 'rawMaterialQueue'
   | 'transfers'
   | 'movements'
   | 'batches'
@@ -80,6 +85,7 @@ type InventoryTab =
 
 type HealthSubTab = 'low' | 'dead' | 'fast' | 'slow' | 'expired';
 type QueueStatusFilter = 'QUEUE' | 'ALL' | PurchaseStatus;
+type RmQueueStatusFilter = 'ALL' | 'PENDING' | 'APPROVED' | 'REJECTED' | 'REVERSED';
 
 type PrDraftLine = {
   mode: 'EXISTING' | 'NEW';
@@ -148,6 +154,10 @@ const QUEUE_STATUS_META: Record<PurchaseStatus, {label: string; cls: string}> = 
     label: 'Verified (Ready)',
     cls: 'border-[#2563EB] bg-blue-50 text-[#2563EB] dark:bg-blue-950/50 dark:text-blue-300',
   },
+  PARTIALLY_RECEIVED: {
+    label: 'Partially Received',
+    cls: 'border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-200',
+  },
   RECEIVED: {
     label: 'Received (In Stock)',
     cls: 'border-emerald-300 bg-emerald-50 text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-200',
@@ -158,12 +168,18 @@ const QUEUE_STATUS_META: Record<PurchaseStatus, {label: string; cls: string}> = 
   },
 };
 
+type ReceiptLineDraft = {
+  checked: boolean;
+  receiveQty: string;
+};
+
 export const InventoryPage: React.FC = () => {
   const {
     user,
     data,
     isOnline,
     can,
+    canSpecial,
     allowedBranches,
     hasAllBranches,
     refreshData,
@@ -177,6 +193,7 @@ export const InventoryPage: React.FC = () => {
   const [tab, setTab] = useState<InventoryTab>('current');
   const [healthTab, setHealthTab] = useState<HealthSubTab>('low');
   const [queueFilter, setQueueFilter] = useState<QueueStatusFilter>('QUEUE');
+  const [rmQueueFilter, setRmQueueFilter] = useState<RmQueueStatusFilter>('ALL');
   const [prStatusFilter, setPrStatusFilter] = useState<'ALL' | PurchaseRequestStatus>('ALL');
   const [search, setSearch] = useState('');
 
@@ -188,12 +205,26 @@ export const InventoryPage: React.FC = () => {
 
   // Stock Receive Queue & Attachment Viewer Modals
   const [inspectingPurchase, setInspectingPurchase] = useState<Purchase | null>(null);
+  const [receiptLineDrafts, setReceiptLineDrafts] = useState<ReceiptLineDraft[]>([]);
   const [rejectingPurchase, setRejectingPurchase] = useState<Purchase | null>(null);
   const [rejectionReason, setRejectionReason] = useState('');
   const [viewingAttachment, setViewingAttachment] = useState<{
     name: string;
     dataUrl?: string;
   } | null>(null);
+
+  // Raw Material Queue (Sales Requisition Review) Modals
+  const [reviewingRmReq, setReviewingRmReq] = useState<StockRequisition | null>(null);
+  const [rmReviewDecision, setRmReviewDecision] = useState<'APPROVED' | 'REJECTED'>('APPROVED');
+  const [rmReviewQty, setRmReviewQty] = useState('');
+  const [rmReviewNotes, setRmReviewNotes] = useState('');
+  const [reversingRmReq, setReversingRmReq] = useState<StockRequisition | null>(null);
+  const [rmReverseReason, setRmReverseReason] = useState('');
+  const [editingApprovedRmReq, setEditingApprovedRmReq] = useState<StockRequisition | null>(null);
+  const [editApprovedRmProductId, setEditApprovedRmProductId] = useState('');
+  const [editApprovedRmBranchId, setEditApprovedRmBranchId] = useState('');
+  const [editApprovedRmQty, setEditApprovedRmQty] = useState('');
+  const [editApprovedRmNotes, setEditApprovedRmNotes] = useState('');
 
   // Purchase Request Modals
   const [prModalOpen, setPrModalOpen] = useState(false);
@@ -233,6 +264,8 @@ export const InventoryPage: React.FC = () => {
   const transfers = data?.transfers || [];
   const purchases = data?.purchases || [];
   const purchaseRequests = data?.purchaseRequests || [];
+  const requisitions = data?.requisitions || [];
+  const allocations = data?.allocations || [];
   const company = data?.config?.company;
   const currency = company?.currency || 'ETB';
   const nearExpiryDays = data?.config?.notifications?.nearExpiryDays || 14;
@@ -431,6 +464,8 @@ export const InventoryPage: React.FC = () => {
     const reqBranch = searchParams.get('branchId');
     if (tabParam === 'receiveQueue') {
       setTab('receiveQueue');
+    } else if (tabParam === 'rawMaterialQueue') {
+      setTab('rawMaterialQueue');
     } else if (tabParam === 'purchaseRequests') {
       setTab('purchaseRequests');
     } else if (tabParam === 'transfers') {
@@ -621,22 +656,113 @@ export const InventoryPage: React.FC = () => {
     }
   };
 
-  const handleConfirmReceipt = async (purchase: Purchase) => {
+  const openInspectPurchase = useCallback((pur: Purchase) => {
+    setInspectingPurchase(pur);
+    const st = pur.status || 'RECEIVED';
+    setReceiptLineDrafts(
+      pur.items.map((item) => {
+        const prevRec =
+          st === 'RECEIVED' ? item.quantity : Number(item.receivedQuantity ?? 0);
+        const remaining = Math.max(0, Number((item.quantity - prevRec).toFixed(4)));
+        return {
+          checked: remaining > 0,
+          receiveQty: String(remaining),
+        };
+      })
+    );
+  }, []);
+
+  const handleConfirmReceipt = async (purchase: Purchase, acceptAll = false) => {
     const branchName =
       allBranches.find((b) => b.id === purchase.branchId)?.name || purchase.branchId;
+    const st = purchase.status || 'RECEIVED';
+
+    let acceptedItemsPayload:
+      | Array<{
+          index: number;
+          productId?: string;
+          materialName?: string;
+          accepted: boolean;
+          receiveQty: number;
+        }>
+      | undefined;
+
+    let selectedSummaryLines = purchase.items.length;
+    if (!acceptAll && receiptLineDrafts.length === purchase.items.length) {
+      const parsed: NonNullable<typeof acceptedItemsPayload> = [];
+      for (let idx = 0; idx < purchase.items.length; idx++) {
+        const item = purchase.items[idx];
+        const prevRec =
+          st === 'RECEIVED' ? item.quantity : Number(item.receivedQuantity ?? 0);
+        const remaining = Math.max(0, Number((item.quantity - prevRec).toFixed(4)));
+        const draft = receiptLineDrafts[idx];
+        if (remaining <= 0 || !draft?.checked) {
+          parsed.push({
+            index: idx,
+            productId: item.productId,
+            materialName: item.materialName,
+            accepted: false,
+            receiveQty: 0,
+          });
+          continue;
+        }
+        const qtyVal = Number(draft.receiveQty);
+        if (!Number.isFinite(qtyVal) || qtyVal <= 0) {
+          toast(
+            'Invalid Quantity',
+            `Enter a positive quantity to receive for "${item.materialName || item.productId || 'material'}".`,
+            'warning'
+          );
+          return;
+        }
+        if (qtyVal > remaining + 0.0001) {
+          toast(
+            'Quantity Exceeds Remaining',
+            `Accepted quantity (${qtyVal}) exceeds remaining ${remaining} for "${item.materialName || item.productId || 'material'}".`,
+            'warning'
+          );
+          return;
+        }
+        parsed.push({
+          index: idx,
+          productId: item.productId,
+          materialName: item.materialName,
+          accepted: true,
+          receiveQty: Number(qtyVal.toFixed(4)),
+        });
+      }
+      const chosenLines = parsed.filter((p) => p.accepted && p.receiveQty > 0);
+      if (chosenLines.length === 0) {
+        toast(
+          'Select At Least One Material',
+          'Check at least one material line with a positive quantity to post into stock.',
+          'warning'
+        );
+        return;
+      }
+      acceptedItemsPayload = parsed;
+      selectedSummaryLines = chosenLines.length;
+    }
+
     const ok = await confirm({
-      title: `Confirm Stock Receipt — ${purchase.grnNumber}`,
-      message: `Confirm physical delivery of ${purchase.items.length} line item(s) from "${purchase.supplierName}" into ${branchName}? This will immediately increase branch stock balances and create batches.`,
-      confirmLabel: 'Confirm & Update Stock',
+      title: `${acceptAll ? 'Accept All Stock Receipt' : 'Confirm Selected Stock Receipt'} — ${purchase.grnNumber}`,
+      message: `Confirm physical delivery of ${selectedSummaryLines} selected line item(s) from "${purchase.supplierName}" into ${branchName}? Stock balances and batches will update immediately.`,
+      confirmLabel: acceptAll ? 'Accept All & Post Stock' : 'Post Selected Stock',
       variant: 'primary',
     });
     if (!ok) return;
     setSaving(true);
     try {
-      await api.put(`/purchases/${purchase.id}/confirm-receipt`);
+      const res = await api.put<Purchase>(`/purchases/${purchase.id}/confirm-receipt`, {
+        acceptedItems: acceptedItemsPayload,
+      });
       toast(
-        'Stock Received & Posted',
-        `${purchase.grnNumber} confirmed. Branch inventory stock and batches updated.`,
+        res.data.status === 'PARTIALLY_RECEIVED'
+          ? 'Partial Stock Receipt Posted'
+          : 'Stock Received & Posted',
+        res.data.status === 'PARTIALLY_RECEIVED'
+          ? `${purchase.grnNumber} partially received. Remaining unreceived quantities stay in the Stock Receive Queue.`
+          : `${purchase.grnNumber} fully received. Branch inventory stock and batches updated.`,
         'success'
       );
       setInspectingPurchase(null);
@@ -836,6 +962,101 @@ export const InventoryPage: React.FC = () => {
     }
   };
 
+  // ==================== RAW MATERIAL QUEUE (SALES REQUISITIONS) ====================
+  const openRmReviewModal = (req: StockRequisition, decision: 'APPROVED' | 'REJECTED') => {
+    setReviewingRmReq(req);
+    setRmReviewDecision(decision);
+    setRmReviewQty(String(req.requestedQty));
+    setRmReviewNotes('');
+  };
+
+  const handleRmReviewSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!reviewingRmReq) return;
+    setSaving(true);
+    try {
+      await api.put(`/requisitions/${reviewingRmReq.id}/review`, {
+        decision: rmReviewDecision,
+        approvedQty: rmReviewDecision === 'APPROVED' ? Number(rmReviewQty) : undefined,
+        reviewNotes: rmReviewNotes.trim() || undefined,
+      });
+      toast(
+        rmReviewDecision === 'APPROVED' ? 'Approved & Issued' : 'Request Rejected',
+        rmReviewDecision === 'APPROVED'
+          ? `${rmReviewQty} ${reviewingRmReq.unit} deducted from branch stock and issued to ${reviewingRmReq.requestedByName}.`
+          : `Request ${reviewingRmReq.requestCode} rejected.`,
+        rmReviewDecision === 'APPROVED' ? 'success' : 'info'
+      );
+      setReviewingRmReq(null);
+      await refreshData();
+    } catch (err) {
+      toast('Review Failed', getErrorMessage(err), 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const openRmReverseModal = (req: StockRequisition) => {
+    setReversingRmReq(req);
+    setRmReverseReason('');
+  };
+
+  const handleRmReverseSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!reversingRmReq) return;
+    setSaving(true);
+    try {
+      const res = await api.post<{returnedToStockQty: number}>(
+        `/requisitions/${reversingRmReq.id}/reverse`,
+        {reason: rmReverseReason}
+      );
+      toast(
+        'Approved Request Reversed',
+        `Reversed ${reversingRmReq.requestCode} and returned ${res.data.returnedToStockQty} ${reversingRmReq.unit} back to branch warehouse stock.`,
+        'success'
+      );
+      setReversingRmReq(null);
+      await refreshData();
+    } catch (err) {
+      toast('Reverse Failed', getErrorMessage(err), 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const openRmEditApprovedModal = (req: StockRequisition) => {
+    setEditingApprovedRmReq(req);
+    setEditApprovedRmProductId(req.productId);
+    setEditApprovedRmBranchId(req.branchId);
+    setEditApprovedRmQty(String(req.approvedQty ?? req.requestedQty));
+    setEditApprovedRmNotes(req.reviewNotes || '');
+  };
+
+  const handleRmEditApprovedSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingApprovedRmReq) return;
+    setSaving(true);
+    try {
+      await api.put(`/requisitions/${editingApprovedRmReq.id}/approved-edit`, {
+        productId: editApprovedRmProductId,
+        branchId: editApprovedRmBranchId,
+        approvedQty: Number(editApprovedRmQty),
+        reviewNotes: editApprovedRmNotes,
+      });
+      toast(
+        'Approved Request Updated',
+        `Updated ${editingApprovedRmReq.requestCode} and reconciled branch & salesperson stock balances.`,
+        'success'
+      );
+      setEditingApprovedRmReq(null);
+      await refreshData();
+    } catch (err) {
+      toast('Update Failed', getErrorMessage(err), 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
   // ==================== SCOPED & FILTERED DATASETS ====================
   const q = search.trim().toLowerCase();
 
@@ -892,7 +1113,9 @@ export const InventoryPage: React.FC = () => {
       pending: branchScopedPurchases.filter(
         (p) => (p.status || 'RECEIVED') === 'PENDING_VERIFICATION'
       ).length,
-      verified: branchScopedPurchases.filter((p) => p.status === 'VERIFIED').length,
+      verified: branchScopedPurchases.filter(
+        (p) => p.status === 'VERIFIED' || p.status === 'PARTIALLY_RECEIVED'
+      ).length,
       received: branchScopedPurchases.filter((p) => (p.status || 'RECEIVED') === 'RECEIVED')
         .length,
       rejected: branchScopedPurchases.filter((p) => p.status === 'REJECTED').length,
@@ -905,7 +1128,12 @@ export const InventoryPage: React.FC = () => {
       const status = p.status || 'RECEIVED';
       if (status === 'DRAFT') return false;
       if (queueFilter === 'QUEUE') {
-        if (status !== 'PENDING_VERIFICATION' && status !== 'VERIFIED' && status !== 'REJECTED') {
+        if (
+          status !== 'PENDING_VERIFICATION' &&
+          status !== 'VERIFIED' &&
+          status !== 'PARTIALLY_RECEIVED' &&
+          status !== 'REJECTED'
+        ) {
           return false;
         }
       } else if (queueFilter !== 'ALL' && status !== queueFilter) {
@@ -933,6 +1161,42 @@ export const InventoryPage: React.FC = () => {
       );
     });
   }, [branchScopedPurchases, queueFilter, q, products]);
+
+  const branchScopedRequisitions = useMemo(
+    () => requisitions.filter((r) => !r.deletedAt && matchesBranchScope(r.branchId)),
+    [requisitions, matchesBranchScope]
+  );
+
+  const rmQueueCounters = useMemo(
+    () => ({
+      pending: branchScopedRequisitions.filter((r) => r.status === 'PENDING').length,
+      approved: branchScopedRequisitions.filter((r) => r.status === 'APPROVED').length,
+      rejected: branchScopedRequisitions.filter((r) => r.status === 'REJECTED').length,
+      reversed: branchScopedRequisitions.filter((r) => r.status === 'REVERSED').length,
+    }),
+    [branchScopedRequisitions]
+  );
+
+  const filteredRmQueue = useMemo(() => {
+    return branchScopedRequisitions.filter((r) => {
+      if (rmQueueFilter !== 'ALL' && r.status !== rmQueueFilter) return false;
+      if (!q) return true;
+      const prod = products.find((p) => p.id === r.productId);
+      const br = allBranches.find((b) => b.id === r.branchId);
+      const cat = getCategoryName(prod?.categoryId).toLowerCase();
+      return (
+        r.requestCode.toLowerCase().includes(q) ||
+        r.requestedByName.toLowerCase().includes(q) ||
+        (r.reviewedByName || '').toLowerCase().includes(q) ||
+        (r.notes || '').toLowerCase().includes(q) ||
+        (prod?.name || r.productId).toLowerCase().includes(q) ||
+        (prod?.sku || '').toLowerCase().includes(q) ||
+        (prod?.barcode || '').toLowerCase().includes(q) ||
+        (br?.name || '').toLowerCase().includes(q) ||
+        cat.includes(q)
+      );
+    });
+  }, [branchScopedRequisitions, rmQueueFilter, q, products, allBranches, getCategoryName]);
 
   const filteredBatches = useMemo(() => {
     return batches.filter((b) => {
@@ -1162,6 +1426,20 @@ export const InventoryPage: React.FC = () => {
     {key: 'date', dir: 'desc'}
   );
 
+  const rmQueueSort = useSortableData(
+    filteredRmQueue,
+    {
+      code: (r) => r.requestCode,
+      created: (r) => r.createdAt,
+      material: (r) => products.find((p) => p.id === r.productId)?.name || r.productId,
+      branch: (r) => allBranches.find((b) => b.id === r.branchId)?.name || r.branchId,
+      requestedBy: (r) => r.requestedByName,
+      qty: (r) => r.requestedQty,
+      status: (r) => r.status,
+    },
+    {key: 'created', dir: 'desc'}
+  );
+
   const batchesSort = useSortableData(
     filteredBatches,
     {
@@ -1225,6 +1503,7 @@ export const InventoryPage: React.FC = () => {
   const currentPagination = useTablePagination(currentSort.sortedItems);
   const prPagination = useTablePagination(prSort.sortedItems);
   const queuePagination = useTablePagination(queueSort.sortedItems);
+  const rmQueuePagination = useTablePagination(rmQueueSort.sortedItems);
   const batchesPagination = useTablePagination(batchesSort.sortedItems);
   const movementsPagination = useTablePagination(movementsSort.sortedItems);
   const transfersPagination = useTablePagination(transfersSort.sortedItems);
@@ -1255,6 +1534,11 @@ export const InventoryPage: React.FC = () => {
   });
 
   const canVerifyOrConfirm = can('inventory', 'update');
+  const canApproveRmQueue = can('inventory', 'update') || can('requisitions', 'update');
+  const canManageApprovedRm =
+    user?.roleId === 'role-super-admin' ||
+    (user?.roleName || '').trim().toLowerCase() === 'super admin' ||
+    canSpecial('manageApprovedRequisitions');
   const canCreatePurchaseRequest = can('inventory', 'create') || can('inventory', 'update');
   const canReviewPurchaseRequest = can('purchases', 'update') || can('purchases', 'create');
 
@@ -1398,6 +1682,11 @@ export const InventoryPage: React.FC = () => {
               id: 'receiveQueue',
               label: `Receive Queue (${queueCounters.pending + queueCounters.verified})`,
               icon: ClipboardCheck,
+            },
+            {
+              id: 'rawMaterialQueue',
+              label: `Raw Material Queue (${rmQueueCounters.pending})`,
+              icon: ClipboardList,
             },
             {id: 'transfers', label: `Transfer (${filteredTransfers.length})`, icon: ArrowLeftRight},
             {id: 'movements', label: 'Movement History', icon: History},
@@ -1988,9 +2277,10 @@ export const InventoryPage: React.FC = () => {
                 onChange={(e) => setQueueFilter(e.target.value as QueueStatusFilter)}
                 className="px-3 py-2 text-xs sm:text-sm rounded-[8px] border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white font-medium"
               >
-                <option value="QUEUE">Active Queue (Pending / Verified / Rejected)</option>
+                <option value="QUEUE">Active Queue (Pending / Verified / Partial / Rejected)</option>
                 <option value="PENDING_VERIFICATION">Pending Verification Only</option>
                 <option value="VERIFIED">Verified (Awaiting Receipt Confirm)</option>
+                <option value="PARTIALLY_RECEIVED">Partially Received (Remaining Items)</option>
                 <option value="RECEIVED">Received (Completed)</option>
                 <option value="REJECTED">Rejected Only</option>
                 <option value="ALL">All Submitted Purchases</option>
@@ -2058,7 +2348,7 @@ export const InventoryPage: React.FC = () => {
                     const status = pur.status || 'RECEIVED';
                     const meta = QUEUE_STATUS_META[status] || QUEUE_STATUS_META.RECEIVED;
                     const qTone =
-                      status === 'PENDING_VERIFICATION'
+                      status === 'PENDING_VERIFICATION' || status === 'PARTIALLY_RECEIVED'
                         ? 'warning'
                         : status === 'VERIFIED'
                         ? 'primary'
@@ -2068,6 +2358,10 @@ export const InventoryPage: React.FC = () => {
                         ? 'danger'
                         : 'neutral';
                     const br = allBranches.find((b) => b.id === pur.branchId);
+                    const isActionable =
+                      status === 'PENDING_VERIFICATION' ||
+                      status === 'VERIFIED' ||
+                      status === 'PARTIALLY_RECEIVED';
                     return (
                       <tr key={pur.id}>
                         <td className="font-mono text-xs font-semibold">
@@ -2086,13 +2380,20 @@ export const InventoryPage: React.FC = () => {
                                   ?.name;
                               const matName = it.materialName || prod?.name || it.productId || 'Material';
                               const matUnit = it.unit || prod?.unit || '';
+                              const recQty =
+                                status === 'RECEIVED'
+                                  ? it.quantity
+                                  : Number(it.receivedQuantity ?? 0);
                               return (
                                 <div key={i} className="font-mono text-[11px]">
                                   <span className="font-sans font-semibold">{matName}</span>
                                   {catName ? (
                                     <span className="font-sans text-slate-500"> ({catName})</span>
                                   ) : null}
-                                  : {it.quantity} {matUnit}
+                                  :{' '}
+                                  {status === 'PARTIALLY_RECEIVED'
+                                    ? `${recQty}/${it.quantity} ${matUnit}`
+                                    : `${it.quantity} ${matUnit}`}
                                 </div>
                               );
                             })}
@@ -2131,25 +2432,24 @@ export const InventoryPage: React.FC = () => {
                           <div className="inline-flex items-center gap-1.5">
                             <button
                               type="button"
-                              onClick={() => setInspectingPurchase(pur)}
+                              onClick={() => openInspectPurchase(pur)}
                               style={
-                                canVerifyOrConfirm &&
-                                (status === 'PENDING_VERIFICATION' || status === 'VERIFIED')
+                                canVerifyOrConfirm && isActionable
                                   ? {backgroundColor: 'var(--brand-btn)'}
                                   : undefined
                               }
                               className={
-                                canVerifyOrConfirm &&
-                                (status === 'PENDING_VERIFICATION' || status === 'VERIFIED')
+                                canVerifyOrConfirm && isActionable
                                   ? 'inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[8px] text-xs font-semibold text-white hover:opacity-95'
                                   : 'inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[8px] text-xs font-semibold border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
                               }
-                              title="Review items, prices & attachment before verifying or posting stock"
+                              title="Review items, select full or partial quantities & attachment before verifying or posting stock"
                             >
                               <Eye className="w-3.5 h-3.5" />
-                              {canVerifyOrConfirm &&
-                              (status === 'PENDING_VERIFICATION' || status === 'VERIFIED')
-                                ? 'Review & Verify'
+                              {canVerifyOrConfirm && isActionable
+                                ? status === 'PARTIALLY_RECEIVED'
+                                  ? 'Receive Remaining'
+                                  : 'Review & Receive'
                                 : 'Inspect'}
                             </button>
                           </div>
@@ -2164,6 +2464,291 @@ export const InventoryPage: React.FC = () => {
                   icon={ClipboardCheck}
                   title="No purchase receipts match the selected queue filter"
                   description="Switch queue filters to view historical completed receipts."
+                />
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 2B: RAW MATERIAL QUEUE (SALES OFFICER REQUESTS APPROVED FROM STOCK) */}
+      {tab === 'rawMaterialQueue' && (
+        <div className="space-y-4">
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
+            <ErpKpiCard
+              label="Pending Requests"
+              value={rmQueueCounters.pending}
+              icon={Clock}
+              tone="warning"
+              subtitle="Awaiting Inventory approval"
+              active={rmQueueFilter === 'PENDING'}
+              onClick={() =>
+                setRmQueueFilter((prev) => (prev === 'PENDING' ? 'ALL' : 'PENDING'))
+              }
+            />
+            <ErpKpiCard
+              label="Approved & Issued"
+              value={rmQueueCounters.approved}
+              icon={CheckCircle2}
+              tone="success"
+              subtitle="Deducted from branch stock"
+              active={rmQueueFilter === 'APPROVED'}
+              onClick={() =>
+                setRmQueueFilter((prev) => (prev === 'APPROVED' ? 'ALL' : 'APPROVED'))
+              }
+            />
+            <ErpKpiCard
+              label="Rejected Requests"
+              value={rmQueueCounters.rejected}
+              icon={XCircle}
+              tone="danger"
+              subtitle="Declined by Inventory"
+              active={rmQueueFilter === 'REJECTED'}
+              onClick={() =>
+                setRmQueueFilter((prev) => (prev === 'REJECTED' ? 'ALL' : 'REJECTED'))
+              }
+            />
+            <ErpKpiCard
+              label="Reversed Issues"
+              value={rmQueueCounters.reversed}
+              icon={RotateCcw}
+              tone="neutral"
+              subtitle="Returned back to warehouse"
+              active={rmQueueFilter === 'REVERSED'}
+              onClick={() =>
+                setRmQueueFilter((prev) => (prev === 'REVERSED' ? 'ALL' : 'REVERSED'))
+              }
+            />
+          </div>
+
+          <div className="erp-card overflow-hidden">
+            <div className="p-3.5 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
+              <select
+                aria-label="Filter raw material queue"
+                value={rmQueueFilter}
+                onChange={(e) => setRmQueueFilter(e.target.value as RmQueueStatusFilter)}
+                className="px-3 py-2 text-xs sm:text-sm rounded-[8px] border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white font-medium"
+              >
+                <option value="ALL">All Raw Material Requests ({branchScopedRequisitions.length})</option>
+                <option value="PENDING">Pending Approval Only ({rmQueueCounters.pending})</option>
+                <option value="APPROVED">Approved &amp; Issued ({rmQueueCounters.approved})</option>
+                <option value="REJECTED">Rejected ({rmQueueCounters.rejected})</option>
+                <option value="REVERSED">Reversed ({rmQueueCounters.reversed})</option>
+              </select>
+
+              <TablePaginationBar
+                totalItems={rmQueuePagination.totalItems}
+                startRecord={rmQueuePagination.startRecord}
+                endRecord={rmQueuePagination.endRecord}
+                currentPage={rmQueuePagination.currentPage}
+                totalPages={rmQueuePagination.totalPages}
+                pageSize={rmQueuePagination.pageSize}
+                onPageSizeChange={rmQueuePagination.setPageSize}
+                onPageChange={rmQueuePagination.setCurrentPage}
+              />
+            </div>
+
+            <div className="erp-table-wrap">
+              <table className="erp-table">
+                <thead>
+                  <tr>
+                    <SortableTh
+                      label="Request #"
+                      sortKey="code"
+                      sort={rmQueueSort.sort}
+                      onSort={rmQueueSort.toggleSort}
+                    />
+                    <SortableTh
+                      label="Requested Date"
+                      sortKey="created"
+                      sort={rmQueueSort.sort}
+                      onSort={rmQueueSort.toggleSort}
+                    />
+                    <SortableTh
+                      label="Raw Material & Stock"
+                      sortKey="material"
+                      sort={rmQueueSort.sort}
+                      onSort={rmQueueSort.toggleSort}
+                    />
+                    <SortableTh
+                      label="Branch"
+                      sortKey="branch"
+                      sort={rmQueueSort.sort}
+                      onSort={rmQueueSort.toggleSort}
+                    />
+                    <SortableTh
+                      label="Requested By"
+                      sortKey="requestedBy"
+                      sort={rmQueueSort.sort}
+                      onSort={rmQueueSort.toggleSort}
+                    />
+                    <SortableTh
+                      label="Req / Approved Qty"
+                      sortKey="qty"
+                      sort={rmQueueSort.sort}
+                      onSort={rmQueueSort.toggleSort}
+                      align="right"
+                    />
+                    <SortableTh
+                      label="Status"
+                      sortKey="status"
+                      sort={rmQueueSort.sort}
+                      onSort={rmQueueSort.toggleSort}
+                    />
+                    <th className="sticky top-0 z-10 bg-slate-50 dark:bg-slate-800/95 border-b border-slate-200 dark:border-slate-700 px-3.5 py-2.5 text-xs font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-300 text-right">
+                      Inventory Actions
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {rmQueuePagination.paginatedItems.map((r) => {
+                    const prod = products.find((p) => p.id === r.productId);
+                    const br = allBranches.find((b) => b.id === r.branchId);
+                    const warehouseStock = prod?.branchStocks?.[r.branchId] ?? 0;
+                    const linkedAlloc = allocations.find(
+                      (a) => a.id === r.allocationId || a.requisitionId === r.id
+                    );
+                    const canEditApprovedRow =
+                      canManageApprovedRm && r.status === 'APPROVED';
+                    const canReverseApprovedRow =
+                      canManageApprovedRm &&
+                      r.status === 'APPROVED' &&
+                      (!linkedAlloc ||
+                        (linkedAlloc.status === 'ACTIVE' &&
+                          linkedAlloc.allocatedQty > linkedAlloc.usedQty));
+                    const rmTone =
+                      r.status === 'PENDING'
+                        ? 'warning'
+                        : r.status === 'APPROVED'
+                        ? 'success'
+                        : r.status === 'REJECTED'
+                        ? 'danger'
+                        : 'neutral';
+                    return (
+                      <tr key={r.id}>
+                        <td className="font-mono text-xs font-semibold text-[#2563EB] dark:text-blue-400 whitespace-nowrap">
+                          {r.requestCode}
+                        </td>
+                        <td className="font-mono text-xs whitespace-nowrap">
+                          <div>{new Date(r.createdAt).toLocaleDateString()}</div>
+                          <div className="text-[11px] text-slate-500">
+                            {new Date(r.createdAt).toLocaleTimeString()}
+                          </div>
+                        </td>
+                        <td className="text-xs">
+                          <div className="font-semibold text-slate-900 dark:text-white">
+                            {prod?.name || r.productId}
+                          </div>
+                          <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                            {getCategoryName(prod?.categoryId)} · Store Avail:{' '}
+                            <strong
+                              className={
+                                warehouseStock >= r.requestedQty
+                                  ? 'text-emerald-600 dark:text-emerald-400'
+                                  : 'text-red-600 dark:text-red-400'
+                              }
+                            >
+                              {warehouseStock} {r.unit}
+                            </strong>
+                          </div>
+                          {r.notes && (
+                            <div className="text-[11px] text-slate-500 mt-0.5">{r.notes}</div>
+                          )}
+                        </td>
+                        <td className="text-xs whitespace-nowrap">{br?.name || r.branchId}</td>
+                        <td className="text-xs">
+                          <div className="font-medium">{r.requestedByName}</div>
+                          {r.reviewedByName && (
+                            <div className="text-[11px] text-slate-500">
+                              Reviewed: {r.reviewedByName}
+                            </div>
+                          )}
+                        </td>
+                        <td className="text-right font-mono tabular-nums text-xs whitespace-nowrap">
+                          <div className="font-bold">
+                            {r.requestedQty} {r.unit}
+                          </div>
+                          {r.approvedQty !== undefined && r.status === 'APPROVED' && (
+                            <div className="text-[11px] text-emerald-700 dark:text-emerald-400 font-semibold">
+                              Issued: {r.approvedQty} {r.unit}
+                            </div>
+                          )}
+                        </td>
+                        <td className="text-xs">
+                          <ErpStatusBadge label={r.status} tone={rmTone} />
+                          {r.reviewNotes && (
+                            <div className="text-[11px] text-slate-500 mt-1 max-w-[180px] truncate">
+                              {r.reviewNotes}
+                            </div>
+                          )}
+                          {r.reverseReason && r.status === 'REVERSED' && (
+                            <div className="text-[11px] text-purple-600 dark:text-purple-400 mt-1 max-w-[180px] truncate">
+                              Reversed: {r.reverseReason}
+                            </div>
+                          )}
+                        </td>
+                        <td className="text-right whitespace-nowrap">
+                          <div className="inline-flex items-center gap-1.5">
+                            {r.status === 'PENDING' && canApproveRmQueue && (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => openRmReviewModal(r, 'APPROVED')}
+                                  style={{backgroundColor: 'var(--brand-btn)'}}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[8px] text-xs font-semibold text-white hover:opacity-95"
+                                >
+                                  <CheckCircle2 className="w-3.5 h-3.5" />
+                                  Approve &amp; Issue
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => openRmReviewModal(r, 'REJECTED')}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[8px] text-xs font-semibold bg-red-50 text-red-700 hover:bg-red-100 dark:bg-red-950/50 dark:text-red-300"
+                                >
+                                  <XCircle className="w-3.5 h-3.5" />
+                                  Reject
+                                </button>
+                              </>
+                            )}
+                            {canEditApprovedRow && (
+                              <button
+                                type="button"
+                                onClick={() => openRmEditApprovedModal(r)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[8px] text-xs font-semibold border border-blue-200 dark:border-blue-800 text-[#2563EB] dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-blue-950/40"
+                                title="Edit approved quantity or details"
+                              >
+                                <Edit2 className="w-3.5 h-3.5" />
+                                Edit
+                              </button>
+                            )}
+                            {canReverseApprovedRow && (
+                              <button
+                                type="button"
+                                onClick={() => openRmReverseModal(r)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[8px] text-xs font-semibold bg-purple-50 text-purple-700 hover:bg-purple-100 dark:bg-purple-950/50 dark:text-purple-300"
+                                title="Reverse approved issue & return unused stock to warehouse"
+                              >
+                                <RotateCcw className="w-3.5 h-3.5" />
+                                Reverse
+                              </button>
+                            )}
+                            {r.status !== 'PENDING' &&
+                              !canEditApprovedRow &&
+                              !canReverseApprovedRow && (
+                                <span className="text-[11px] text-slate-400">—</span>
+                              )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+              {filteredRmQueue.length === 0 && (
+                <ErpEmptyState
+                  icon={ClipboardList}
+                  title="No raw material requests match the filter"
+                  description="Sales Officer raw material requisitions awaiting warehouse stock issue appear here."
                 />
               )}
             </div>
@@ -2776,10 +3361,25 @@ export const InventoryPage: React.FC = () => {
               }`
             : undefined
         }
-        size="md"
+        size="lg"
       >
         {inspectingPurchase && (() => {
           const status = inspectingPurchase.status || 'RECEIVED';
+          const canReceiveItems =
+            canVerifyOrConfirm &&
+            (status === 'PENDING_VERIFICATION' ||
+              status === 'VERIFIED' ||
+              status === 'PARTIALLY_RECEIVED');
+          const selectedTotalCost = inspectingPurchase.items.reduce((sum, item, idx) => {
+            const prevRec =
+              status === 'RECEIVED' ? item.quantity : Number(item.receivedQuantity ?? 0);
+            const remaining = Math.max(0, Number((item.quantity - prevRec).toFixed(4)));
+            if (!canReceiveItems) return sum + item.quantity * item.unitCost;
+            const draft = receiptLineDrafts[idx];
+            if (!draft?.checked || remaining <= 0) return sum;
+            const qty = Math.max(0, Math.min(remaining, Number(draft.receiveQty) || 0));
+            return sum + qty * item.unitCost;
+          }, 0);
           return (
             <div className="space-y-4">
               <div className="grid grid-cols-2 gap-3 text-xs text-black dark:text-white rounded-xl border border-[var(--brand-primary)] p-3">
@@ -2826,12 +3426,54 @@ export const InventoryPage: React.FC = () => {
                 </div>
               )}
 
-              <div className="border border-[var(--brand-primary)] rounded-xl overflow-hidden">
+              {canReceiveItems && (
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-300 bg-slate-50 dark:bg-slate-800/50 rounded-xl px-3 py-2 border border-slate-200 dark:border-slate-700">
+                  <span>
+                    Select lines and adjust <strong>Accept Now</strong> quantities for partial delivery, or choose <strong>Accept All &amp; Post Stock</strong>.
+                  </span>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setReceiptLineDrafts(
+                          inspectingPurchase.items.map((item) => {
+                            const prevRec = Number(item.receivedQuantity ?? 0);
+                            const rem = Math.max(0, Number((item.quantity - prevRec).toFixed(4)));
+                            return {checked: rem > 0, receiveQty: String(rem)};
+                          })
+                        )
+                      }
+                      className="font-semibold text-[#2563EB] hover:underline"
+                    >
+                      Select All Remaining
+                    </button>
+                    <span>·</span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setReceiptLineDrafts(
+                          inspectingPurchase.items.map(() => ({checked: false, receiveQty: '0'}))
+                        )
+                      }
+                      className="font-semibold text-slate-600 dark:text-slate-300 hover:underline"
+                    >
+                      Clear Selection
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              <div className="border border-[var(--brand-primary)] rounded-xl overflow-x-auto">
                 <table className="w-full text-xs">
                   <thead className="border-b border-[var(--brand-primary)]/30 text-black dark:text-white">
                     <tr>
+                      {canReceiveItems && <th className="py-2 px-3 text-center">Accept</th>}
                       <th className="py-2 px-3 text-left">Material &amp; Category</th>
-                      <th className="py-2 px-3 text-right">Qty &amp; Unit</th>
+                      <th className="py-2 px-3 text-right">Ordered</th>
+                      <th className="py-2 px-3 text-right">Already Rec.</th>
+                      {canReceiveItems && (
+                        <th className="py-2 px-3 text-right">Accept Now Qty</th>
+                      )}
                       <th className="py-2 px-3 text-right">Unit Cost</th>
                       <th className="py-2 px-3 text-right">Line Total</th>
                     </tr>
@@ -2845,8 +3487,48 @@ export const InventoryPage: React.FC = () => {
                         item.categoryName ||
                         categories.find((c) => c.id === (item.categoryId || prod?.categoryId))?.name;
                       const sku = item.sku || prod?.sku;
+                      const prevRec =
+                        status === 'RECEIVED' ? item.quantity : Number(item.receivedQuantity ?? 0);
+                      const remaining = Math.max(0, Number((item.quantity - prevRec).toFixed(4)));
+                      const draft = receiptLineDrafts[idx] || {
+                        checked: remaining > 0,
+                        receiveQty: String(remaining),
+                      };
+                      const effectiveQty = canReceiveItems
+                        ? draft.checked && remaining > 0
+                          ? Math.max(0, Math.min(remaining, Number(draft.receiveQty) || 0))
+                          : 0
+                        : item.quantity;
                       return (
-                        <tr key={idx}>
+                        <tr key={idx} className={remaining <= 0 && canReceiveItems ? 'opacity-60' : ''}>
+                          {canReceiveItems && (
+                            <td className="py-2 px-3 text-center">
+                              <input
+                                type="checkbox"
+                                disabled={remaining <= 0}
+                                checked={draft.checked && remaining > 0}
+                                onChange={(e) => {
+                                  const checked = e.target.checked;
+                                  setReceiptLineDrafts((prev) =>
+                                    prev.map((row, i) =>
+                                      i === idx
+                                        ? {
+                                            checked,
+                                            receiveQty: checked
+                                              ? Number(row.receiveQty) > 0
+                                                ? row.receiveQty
+                                                : String(remaining)
+                                              : '0',
+                                          }
+                                        : row
+                                    )
+                                  );
+                                }}
+                                aria-label={`Select ${matName} for receipt`}
+                                className="rounded"
+                              />
+                            </td>
+                          )}
                           <td className="py-2 px-3">
                             <div className="font-medium">{matName}</div>
                             <div className="text-[11px] opacity-75">
@@ -2858,10 +3540,41 @@ export const InventoryPage: React.FC = () => {
                             {item.quantity} {matUnit}
                           </td>
                           <td className="py-2 px-3 text-right font-mono tabular-nums">
+                            {prevRec} {matUnit}
+                          </td>
+                          {canReceiveItems && (
+                            <td className="py-2 px-3 text-right font-mono tabular-nums">
+                              {remaining > 0 ? (
+                                <input
+                                  type="number"
+                                  min={0}
+                                  max={remaining}
+                                  step="any"
+                                  disabled={!draft.checked}
+                                  value={draft.receiveQty}
+                                  onChange={(e) => {
+                                    const val = e.target.value;
+                                    setReceiptLineDrafts((prev) =>
+                                      prev.map((row, i) =>
+                                        i === idx ? {...row, receiveQty: val} : row
+                                      )
+                                    );
+                                  }}
+                                  aria-label={`Quantity to accept for ${matName}`}
+                                  className="w-24 px-2 py-1 text-right text-xs font-mono rounded-lg border border-[var(--brand-primary)] bg-white dark:bg-slate-800 text-black dark:text-white disabled:opacity-40"
+                                />
+                              ) : (
+                                <span className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
+                                  Complete
+                                </span>
+                              )}
+                            </td>
+                          )}
+                          <td className="py-2 px-3 text-right font-mono tabular-nums">
                             {item.unitCost.toLocaleString()} {currency}
                           </td>
                           <td className="py-2 px-3 text-right font-mono tabular-nums font-semibold">
-                            {(item.quantity * item.unitCost).toLocaleString()} {currency}
+                            {(effectiveQty * item.unitCost).toLocaleString()} {currency}
                           </td>
                         </tr>
                       );
@@ -2917,12 +3630,21 @@ export const InventoryPage: React.FC = () => {
               )}
 
               <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
-                <p className="text-sm font-bold font-mono text-black dark:text-white">
-                  Total: {inspectingPurchase.totalAmount.toLocaleString()} {currency}
-                </p>
-                {canVerifyOrConfirm &&
-                  (status === 'PENDING_VERIFICATION' || status === 'VERIFIED') && (
-                    <div className="flex flex-wrap items-center gap-2">
+                <div className="text-xs text-black dark:text-white">
+                  <p className="text-sm font-bold font-mono">
+                    {canReceiveItems
+                      ? `Posting Now: ${selectedTotalCost.toLocaleString()} ${currency}`
+                      : `Total: ${inspectingPurchase.totalAmount.toLocaleString()} ${currency}`}
+                  </p>
+                  {canReceiveItems && (
+                    <p className="text-[11px] font-mono text-slate-500">
+                      GRN Full Order Total: {inspectingPurchase.totalAmount.toLocaleString()} {currency}
+                    </p>
+                  )}
+                </div>
+                {canReceiveItems && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    {(status === 'PENDING_VERIFICATION' || status === 'VERIFIED') && (
                       <button
                         type="button"
                         disabled={saving}
@@ -2934,27 +3656,36 @@ export const InventoryPage: React.FC = () => {
                       >
                         Reject
                       </button>
-                      {status === 'PENDING_VERIFICATION' && (
-                        <button
-                          type="button"
-                          disabled={saving}
-                          onClick={() => void handleVerifyPurchase(inspectingPurchase)}
-                          className="px-3 py-2 text-xs font-semibold rounded-xl border border-[#2563EB] text-[#2563EB]"
-                        >
-                          Verify Details
-                        </button>
-                      )}
+                    )}
+                    {status === 'PENDING_VERIFICATION' && (
                       <button
                         type="button"
                         disabled={saving}
-                        onClick={() => void handleConfirmReceipt(inspectingPurchase)}
-                        style={{backgroundColor: 'var(--brand-btn)'}}
-                        className="px-4 py-2 text-xs font-semibold rounded-xl text-white"
+                        onClick={() => void handleVerifyPurchase(inspectingPurchase)}
+                        className="px-3 py-2 text-xs font-semibold rounded-xl border border-[#2563EB] text-[#2563EB]"
                       >
-                        Confirm Receipt & Post Stock
+                        Verify Details
                       </button>
-                    </div>
-                  )}
+                    )}
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={() => void handleConfirmReceipt(inspectingPurchase, false)}
+                      className="px-3.5 py-2 text-xs font-semibold rounded-xl border border-[var(--brand-primary)] text-[var(--brand-primary)] hover:bg-[var(--brand-primary-soft)]"
+                    >
+                      Accept Selected / Partial
+                    </button>
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={() => void handleConfirmReceipt(inspectingPurchase, true)}
+                      style={{backgroundColor: 'var(--brand-btn)'}}
+                      className="px-4 py-2 text-xs font-semibold rounded-xl text-white"
+                    >
+                      Accept All &amp; Post Stock
+                    </button>
+                  </div>
+                )}
               </div>
             </div>
           );
@@ -4205,6 +4936,306 @@ export const InventoryPage: React.FC = () => {
             </div>
           </form>
         )}
+      </Modal>
+
+      {/* Inventory Officer: Approve / Reject Sales Officer Raw Material Request Modal */}
+      <Modal
+        open={Boolean(reviewingRmReq)}
+        onClose={() => setReviewingRmReq(null)}
+        title={
+          rmReviewDecision === 'APPROVED'
+            ? `Approve & Issue Raw Material — ${reviewingRmReq?.requestCode}`
+            : `Reject Raw Material Request — ${reviewingRmReq?.requestCode}`
+        }
+        subtitle={
+          reviewingRmReq
+            ? `Requested by ${reviewingRmReq.requestedByName} (${reviewingRmReq.requestedQty} ${reviewingRmReq.unit})`
+            : undefined
+        }
+        size="sm"
+      >
+        {reviewingRmReq && (
+          <form onSubmit={handleRmReviewSubmit} className="space-y-4">
+            <div className="rounded-xl border border-[var(--brand-primary)]/40 bg-slate-50/70 dark:bg-slate-800/50 p-3 text-xs space-y-1 text-black dark:text-white">
+              <div>
+                Material:{' '}
+                <strong>
+                  {products.find((p) => p.id === reviewingRmReq.productId)?.name ||
+                    reviewingRmReq.productId}
+                </strong>
+              </div>
+              <div>
+                Source Branch:{' '}
+                <strong>
+                  {allBranches.find((b) => b.id === reviewingRmReq.branchId)?.name ||
+                    reviewingRmReq.branchId}
+                </strong>
+              </div>
+              <div>
+                Branch Warehouse Stock Available:{' '}
+                <strong className="font-mono">
+                  {products.find((p) => p.id === reviewingRmReq.productId)?.branchStocks?.[
+                    reviewingRmReq.branchId
+                  ] ?? 0}{' '}
+                  {reviewingRmReq.unit}
+                </strong>
+              </div>
+            </div>
+
+            {rmReviewDecision === 'APPROVED' && (
+              <div>
+                <label className="block text-xs font-semibold text-black dark:text-white mb-1">
+                  Approved Issue Quantity ({reviewingRmReq.unit}) *
+                </label>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0.01"
+                  required
+                  value={rmReviewQty}
+                  onChange={(e) => setRmReviewQty(e.target.value)}
+                  className="w-full px-3 py-2 text-sm font-mono rounded-xl border border-[var(--brand-primary)] bg-white dark:bg-slate-800 text-black dark:text-white"
+                />
+              </div>
+            )}
+
+            <div>
+              <label className="block text-xs font-semibold text-black dark:text-white mb-1">
+                Inventory Officer Notes
+              </label>
+              <input
+                type="text"
+                value={rmReviewNotes}
+                onChange={(e) => setRmReviewNotes(e.target.value)}
+                placeholder={
+                  rmReviewDecision === 'APPROVED'
+                    ? 'Issued from warehouse stock'
+                    : 'Reason for rejecting request'
+                }
+                className="w-full px-3 py-2 text-sm rounded-xl border border-[var(--brand-primary)] bg-white dark:bg-slate-800 text-black dark:text-white"
+              />
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setReviewingRmReq(null)}
+                className="px-4 py-2 text-sm rounded-xl border border-[var(--brand-primary)] text-black dark:text-white"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={saving}
+                style={{
+                  backgroundColor:
+                    rmReviewDecision === 'APPROVED' ? 'var(--brand-btn)' : '#dc2626',
+                }}
+                className="px-5 py-2 text-sm font-semibold rounded-xl text-white disabled:opacity-50"
+              >
+                {saving
+                  ? 'Processing...'
+                  : rmReviewDecision === 'APPROVED'
+                  ? 'Confirm & Issue Stock'
+                  : 'Confirm Rejection'}
+              </button>
+            </div>
+          </form>
+        )}
+      </Modal>
+
+      {/* Reverse Approved Raw Material Request Modal (Privileged) */}
+      <Modal
+        open={Boolean(reversingRmReq)}
+        onClose={() => setReversingRmReq(null)}
+        title={`Reverse Approved Request — ${reversingRmReq?.requestCode}`}
+        subtitle="Unconsumed allocated stock returns to branch warehouse stock and logs to Audit Trail."
+        size="sm"
+      >
+        {reversingRmReq && (() => {
+          const linkedAlloc = allocations.find(
+            (a) => a.id === reversingRmReq.allocationId || a.requisitionId === reversingRmReq.id
+          );
+          const returnable = linkedAlloc
+            ? linkedAlloc.status === 'ACTIVE'
+              ? Math.max(0, Number((linkedAlloc.allocatedQty - linkedAlloc.usedQty).toFixed(4)))
+              : 0
+            : Number(reversingRmReq.approvedQty ?? reversingRmReq.requestedQty);
+          return (
+            <form onSubmit={handleRmReverseSubmit} className="space-y-4">
+              <div className="rounded-xl border border-[var(--brand-primary)] bg-white dark:bg-slate-800/50 p-3 text-xs space-y-1 text-black dark:text-white">
+                <div>
+                  Issued to: <strong>{reversingRmReq.requestedByName}</strong>
+                </div>
+                <div>
+                  Approved Qty:{' '}
+                  <strong className="font-mono">
+                    {reversingRmReq.approvedQty} {reversingRmReq.unit}
+                  </strong>
+                  {linkedAlloc && (
+                    <span className="ml-2 font-mono">
+                      (Used in POS: {linkedAlloc.usedQty} {reversingRmReq.unit})
+                    </span>
+                  )}
+                </div>
+                <div className="text-purple-700 dark:text-purple-300 font-semibold">
+                  Stock returned to branch warehouse: {returnable} {reversingRmReq.unit}
+                </div>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-black dark:text-white mb-1">
+                  Reversal Reason *
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={rmReverseReason}
+                  onChange={(e) => setRmReverseReason(e.target.value)}
+                  placeholder="e.g. Incorrect quantity issued or cancelled shift"
+                  className="w-full px-3 py-2 text-sm rounded-xl border border-[var(--brand-primary)] bg-white dark:bg-slate-800 text-black dark:text-white"
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setReversingRmReq(null)}
+                  className="px-4 py-2 text-sm rounded-xl border border-[var(--brand-primary)] text-black dark:text-white"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={saving}
+                  className="px-5 py-2 text-sm font-semibold rounded-xl bg-purple-600 hover:bg-purple-700 text-white disabled:opacity-50"
+                >
+                  {saving ? 'Reversing...' : 'Confirm Reversal'}
+                </button>
+              </div>
+            </form>
+          );
+        })()}
+      </Modal>
+
+      {/* Edit Approved Raw Material Request Modal (Privileged) */}
+      <Modal
+        open={Boolean(editingApprovedRmReq)}
+        onClose={() => setEditingApprovedRmReq(null)}
+        title={`Edit Approved Request — ${editingApprovedRmReq?.requestCode}`}
+        subtitle="Adjust approved quantity, material, or branch. Branch warehouse and salesperson balances reconcile automatically."
+        size="md"
+      >
+        {editingApprovedRmReq && (() => {
+          const linkedAlloc = allocations.find(
+            (a) =>
+              a.id === editingApprovedRmReq.allocationId ||
+              a.requisitionId === editingApprovedRmReq.id
+          );
+          const posUsedQty = linkedAlloc?.usedQty ?? 0;
+          const lockedMaterialOrBranch = posUsedQty > 0;
+          const selectedProd = products.find((p) => p.id === editApprovedRmProductId);
+          return (
+            <form onSubmit={handleRmEditApprovedSubmit} className="space-y-4">
+              {lockedMaterialOrBranch && (
+                <div className="rounded-xl border border-amber-300 bg-amber-50/80 dark:border-amber-800 dark:bg-amber-950/30 p-3 text-xs text-amber-900 dark:text-amber-200">
+                  POS sales have already consumed{' '}
+                  <strong className="font-mono">
+                    {posUsedQty} {editingApprovedRmReq.unit}
+                  </strong>{' '}
+                  from this allocation. Approved quantity must remain at least{' '}
+                  <strong className="font-mono">
+                    {posUsedQty} {editingApprovedRmReq.unit}
+                  </strong>
+                  .
+                </div>
+              )}
+
+              <div>
+                <label className="block text-xs font-semibold text-black dark:text-white mb-1">
+                  Raw Material
+                </label>
+                <select
+                  required
+                  disabled={lockedMaterialOrBranch}
+                  value={editApprovedRmProductId}
+                  onChange={(e) => setEditApprovedRmProductId(e.target.value)}
+                  className="w-full px-3 py-2 text-sm rounded-xl border border-[var(--brand-primary)] bg-white dark:bg-slate-800 text-black dark:text-white disabled:opacity-60"
+                >
+                  {rawMaterials.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name} ({p.unit}) — Branch Stock: {p.branchStocks?.[editApprovedRmBranchId] ?? 0} {p.unit}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-semibold text-black dark:text-white mb-1">
+                    Source Branch
+                  </label>
+                  <select
+                    required
+                    disabled={lockedMaterialOrBranch}
+                    value={editApprovedRmBranchId}
+                    onChange={(e) => setEditApprovedRmBranchId(e.target.value)}
+                    className="w-full px-3 py-2 text-sm rounded-xl border border-[var(--brand-primary)] bg-white dark:bg-slate-800 text-black dark:text-white disabled:opacity-60"
+                  >
+                    {allowedBranches.map((b) => (
+                      <option key={b.id} value={b.id}>
+                        {b.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-black dark:text-white mb-1">
+                    Approved Quantity ({selectedProd?.unit || editingApprovedRmReq.unit})
+                  </label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min={Math.max(0.01, posUsedQty)}
+                    required
+                    value={editApprovedRmQty}
+                    onChange={(e) => setEditApprovedRmQty(e.target.value)}
+                    className="w-full px-3 py-2 text-sm font-mono rounded-xl border border-[var(--brand-primary)] bg-white dark:bg-slate-800 text-black dark:text-white"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-black dark:text-white mb-1">
+                  Inventory / Admin Notes
+                </label>
+                <input
+                  type="text"
+                  value={editApprovedRmNotes}
+                  onChange={(e) => setEditApprovedRmNotes(e.target.value)}
+                  placeholder="Reason for adjusting approved quantity"
+                  className="w-full px-3 py-2 text-sm rounded-xl border border-[var(--brand-primary)] bg-white dark:bg-slate-800 text-black dark:text-white"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setEditingApprovedRmReq(null)}
+                  className="px-4 py-2 text-sm rounded-xl border border-[var(--brand-primary)] text-black dark:text-white"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={saving}
+                  style={{backgroundColor: 'var(--brand-btn)'}}
+                  className="px-5 py-2 text-sm font-semibold rounded-xl text-white disabled:opacity-50"
+                >
+                  {saving ? 'Saving...' : 'Save Approved Changes'}
+                </button>
+              </div>
+            </form>
+          );
+        })()}
       </Modal>
 
       {/* Isolated Single PRO / RFQ Print Document */}

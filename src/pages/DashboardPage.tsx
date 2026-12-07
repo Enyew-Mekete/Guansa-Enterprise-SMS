@@ -15,14 +15,17 @@ import {
   Package,
   PlusCircle,
   Receipt,
+  ShieldCheck,
   ShoppingCart,
   TrendingUp,
+  Users,
   Wallet,
   XCircle,
 } from 'lucide-react';
 import {useAuth} from '../context/AuthContext.tsx';
 import {useTheme} from '../context/ThemeContext.tsx';
-import type {ModuleKey, RolePermissions} from '../types/index.ts';
+import {isAlertVisibleForHooks} from '../lib/alertAccess.ts';
+import type {ModuleKey, Purchase, RolePermissions} from '../types/index.ts';
 import {
   AllocationVariancePieChart,
   AreaLineChart,
@@ -136,7 +139,7 @@ interface DashboardKpiItem {
 }
 
 export const DashboardPage: React.FC = () => {
-  const {user, data, can} = useAuth();
+  const {user, data, can, canSpecial} = useAuth();
   const {theme} = useTheme();
   const navigate = useNavigate();
   const systemColor = theme.primaryColor || '#2563EB';
@@ -184,7 +187,7 @@ export const DashboardPage: React.FC = () => {
     can('users', 'view') ||
     can('settings', 'view') ||
     hasFullDashboardPrivilege;
-  const showAllocations = showRequisitions || showRecipes || can('sales', 'create');
+  const showAllocations = hasFullDashboardPrivilege || showRequisitions || showRecipes;
 
   const products = data?.products || [];
   const categories = data?.categories || [];
@@ -305,18 +308,31 @@ export const DashboardPage: React.FC = () => {
 
   const scopedAlerts = useMemo(
     () =>
-      alerts.filter((a) =>
-        matchesAlertBranchScope({
-          alert: a,
-          branchFilter,
-          hasAllBranches,
-          effectiveAllowedBranchIds,
-          branches: data?.branches || [],
-          products,
-          users: data?.users || [],
-        })
+      alerts.filter(
+        (a) =>
+          (hasFullDashboardPrivilege || isAlertVisibleForHooks(a.type, can, canSpecial)) &&
+          matchesAlertBranchScope({
+            alert: a,
+            branchFilter,
+            hasAllBranches,
+            effectiveAllowedBranchIds,
+            branches: data?.branches || [],
+            products,
+            users: data?.users || [],
+          })
       ),
-    [alerts, branchFilter, hasAllBranches, effectiveAllowedBranchIds, data?.branches, products, data?.users]
+    [
+      alerts,
+      hasFullDashboardPrivilege,
+      can,
+      canSpecial,
+      branchFilter,
+      hasAllBranches,
+      effectiveAllowedBranchIds,
+      data?.branches,
+      products,
+      data?.users,
+    ]
   );
 
   const scopedAuditLogs = useMemo(() => {
@@ -333,10 +349,24 @@ export const DashboardPage: React.FC = () => {
     );
   }, [auditLogs, branchFilter, hasAllBranches, effectiveAllowedBranchIds, data?.branches, data?.users]);
 
+  const getPurchaseReceivedValue = (p: Purchase): number => {
+    const st = p.status || 'RECEIVED';
+    if (st === 'RECEIVED') return Number(p.totalAmount || 0);
+    if (st === 'PARTIALLY_RECEIVED') {
+      return p.items.reduce(
+        (s, it) => s + Number(it.receivedQuantity ?? 0) * Number(it.unitCost || 0),
+        0
+      );
+    }
+    return 0;
+  };
+
   const receiptCounters = useMemo(() => {
     return {
       pending: purchases.filter((p) => (p.status || 'RECEIVED') === 'PENDING_VERIFICATION').length,
-      verified: purchases.filter((p) => p.status === 'VERIFIED').length,
+      verified: purchases.filter(
+        (p) => p.status === 'VERIFIED' || p.status === 'PARTIALLY_RECEIVED'
+      ).length,
       received: purchases.filter((p) => (p.status || 'RECEIVED') === 'RECEIVED').length,
       rejected: purchases.filter((p) => p.status === 'REJECTED').length,
     };
@@ -386,14 +416,20 @@ export const DashboardPage: React.FC = () => {
       monthlySales > 0 ? ((monthlySales - monthlyCogs) / monthlySales) * 100 : 0;
     const returnsCount = sales.reduce((sum, s) => sum + (s.returns?.length || 0), 0);
 
-    const receivedPurchases = purchases.filter((p) => (p.status || 'RECEIVED') === 'RECEIVED');
-    const totalPurchases = receivedPurchases.reduce((sum, p) => sum + p.totalAmount, 0);
+    const receivedPurchases = purchases.filter((p) => {
+      const st = p.status || 'RECEIVED';
+      return st === 'RECEIVED' || st === 'PARTIALLY_RECEIVED';
+    });
+    const totalPurchases = receivedPurchases.reduce(
+      (sum, p) => sum + getPurchaseReceivedValue(p),
+      0
+    );
     const thisMonthPurchases = receivedPurchases
       .filter((p) => p.createdAt.slice(0, 7) === monthStr)
-      .reduce((sum, p) => sum + p.totalAmount, 0);
+      .reduce((sum, p) => sum + getPurchaseReceivedValue(p), 0);
     const prevMonthPurchases = receivedPurchases
       .filter((p) => p.createdAt.slice(0, 7) === prevMonthStr)
-      .reduce((sum, p) => sum + p.totalAmount, 0);
+      .reduce((sum, p) => sum + getPurchaseReceivedValue(p), 0);
 
     const pendingRequisitionsCount = requisitions.filter((r) => r.status === 'PENDING').length;
     const openPurchaseRequestsCount = purchaseRequests.filter(
@@ -472,8 +508,11 @@ export const DashboardPage: React.FC = () => {
     const dailyPurchasesSeries = days.map((d) =>
       Math.round(
         purchases
-          .filter((p) => (p.status || 'RECEIVED') === 'RECEIVED' && p.createdAt.slice(0, 10) === d)
-          .reduce((sum, p) => sum + p.totalAmount, 0)
+          .filter((p) => {
+            const st = p.status || 'RECEIVED';
+            return (st === 'RECEIVED' || st === 'PARTIALLY_RECEIVED') && p.createdAt.slice(0, 10) === d;
+          })
+          .reduce((sum, p) => sum + getPurchaseReceivedValue(p), 0)
       )
     );
 
@@ -514,7 +553,9 @@ export const DashboardPage: React.FC = () => {
       purchases.filter(
         (p) =>
           p.createdAt.slice(0, 10) === d &&
-          ((p.status || 'RECEIVED') === 'PENDING_VERIFICATION' || p.status === 'VERIFIED')
+          ((p.status || 'RECEIVED') === 'PENDING_VERIFICATION' ||
+            p.status === 'VERIFIED' ||
+            p.status === 'PARTIALLY_RECEIVED')
       ).length
     );
 
@@ -553,7 +594,10 @@ export const DashboardPage: React.FC = () => {
   // 1. Sales vs Purchases Chart Data
   const salesChartData = useMemo(() => {
     const now = new Date();
-    const receivedPurchases = purchases.filter((p) => (p.status || 'RECEIVED') === 'RECEIVED');
+    const receivedPurchases = purchases.filter((p) => {
+      const st = p.status || 'RECEIVED';
+      return st === 'RECEIVED' || st === 'PARTIALLY_RECEIVED';
+    });
 
     if (period === 'daily') {
       const days: Array<{label: string; key: string}> = [];
@@ -573,7 +617,7 @@ export const DashboardPage: React.FC = () => {
         const pVal = Math.round(
           receivedPurchases
             .filter((p) => p.createdAt.slice(0, 10) === d.key)
-            .reduce((sum, p) => sum + p.totalAmount, 0)
+            .reduce((sum, p) => sum + getPurchaseReceivedValue(p), 0)
         );
         if (showSales && showPurchases) return {label: d.label, primary: sVal, secondary: pVal};
         return {label: d.label, primary: showSales ? sVal : pVal};
@@ -592,7 +636,9 @@ export const DashboardPage: React.FC = () => {
           sales.filter((s) => inRange(s.createdAt)).reduce((a, b) => a + b.totalAmount, 0)
         );
         const pVal = Math.round(
-          receivedPurchases.filter((p) => inRange(p.createdAt)).reduce((a, b) => a + b.totalAmount, 0)
+          receivedPurchases
+            .filter((p) => inRange(p.createdAt))
+            .reduce((a, b) => a + getPurchaseReceivedValue(b), 0)
         );
         const label = wIdx === 0 ? 'This Wk' : `Wk -${wIdx}`;
         if (showSales && showPurchases) return {label, primary: sVal, secondary: pVal};
@@ -618,7 +664,7 @@ export const DashboardPage: React.FC = () => {
         const pVal = Math.round(
           receivedPurchases
             .filter((p) => p.createdAt.slice(0, 7) === m.key)
-            .reduce((sum, p) => sum + p.totalAmount, 0)
+            .reduce((sum, p) => sum + getPurchaseReceivedValue(p), 0)
         );
         if (showSales && showPurchases) return {label: m.label, primary: sVal, secondary: pVal};
         return {label: m.label, primary: showSales ? sVal : pVal};
@@ -645,7 +691,7 @@ export const DashboardPage: React.FC = () => {
         if (t >= startMs && t <= endMs) {
           const k = p.createdAt.slice(5, 10);
           const cur = grouped.get(k) || {sales: 0, pur: 0};
-          cur.pur += p.totalAmount;
+          cur.pur += getPurchaseReceivedValue(p);
           grouped.set(k, cur);
         }
       }
@@ -1039,6 +1085,33 @@ export const DashboardPage: React.FC = () => {
       });
     }
 
+    if (cards.length < 6 && (hasFullDashboardPrivilege || can('users', 'view'))) {
+      const activeUsersCount = (data?.users || []).filter(
+        (u) => !u.deletedAt && u.status === 'ACTIVE'
+      ).length;
+      cards.push({
+        key: 'active-users',
+        label: 'Active Users',
+        value: activeUsersCount,
+        icon: Users,
+        tone: 'success',
+        subtitle: 'Enabled ERP user accounts',
+        onClick: () => navigate('/users'),
+      });
+    }
+
+    if (cards.length < 6 && showAudit) {
+      cards.push({
+        key: 'audit-events',
+        label: 'Audit Events',
+        value: scopedAuditLogs.length,
+        icon: ShieldCheck,
+        tone: 'primary',
+        subtitle: `${branchScopeLabel} audit trail`,
+        onClick: () => navigate('/audit-logs'),
+      });
+    }
+
     return cards.slice(0, 6);
   }, [
     showSales,
@@ -1049,6 +1122,11 @@ export const DashboardPage: React.FC = () => {
     showCategories,
     showRequisitions,
     showRecipes,
+    showAudit,
+    hasFullDashboardPrivilege,
+    can,
+    data?.users,
+    scopedAuditLogs.length,
     metrics,
     currency,
     monthlyRevenueTrend,
@@ -1885,6 +1963,21 @@ export const DashboardPage: React.FC = () => {
           </div>
         </div>
       )}
+
+      {primaryKpis.length === 0 &&
+        quickActions.length === 0 &&
+        chartCards.length === 0 &&
+        bottomPanels.length === 0 && (
+          <div className="erp-card p-8 text-center max-w-xl mx-auto">
+            <ShieldCheck className="w-8 h-8 text-[#2563EB] mx-auto mb-2" />
+            <h2 className="text-base font-bold text-slate-900 dark:text-white">
+              Role-Scoped Workspace Active
+            </h2>
+            <p className="text-xs text-slate-600 dark:text-slate-300 mt-1">
+              Your dashboard automatically displays KPIs, charts, and alerts for modules assigned to your role ({user?.roleName || 'Assigned Role'}). Contact your Super Admin if you need additional operational modules enabled.
+            </p>
+          </div>
+        )}
     </div>
   );
 };

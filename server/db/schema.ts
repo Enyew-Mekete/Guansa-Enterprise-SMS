@@ -192,6 +192,7 @@ export const POSTGRES_TABLES_DDL = `
     reorder_level NUMERIC(14, 4) NULL,
     track_expiry BOOLEAN NOT NULL DEFAULT FALSE,
     quantity NUMERIC(14, 4) NOT NULL DEFAULT 0,
+    received_quantity NUMERIC(14, 4) NOT NULL DEFAULT 0,
     unit_cost NUMERIC(14, 4) NOT NULL DEFAULT 0,
     batch_number TEXT NULL,
     expiry_date TEXT NULL
@@ -459,6 +460,7 @@ export const POSTGRES_TABLES_DDL = `
   ALTER TABLE gm_purchase_items ADD COLUMN IF NOT EXISTS variant TEXT NULL;
   ALTER TABLE gm_purchase_items ADD COLUMN IF NOT EXISTS reorder_level NUMERIC(14, 4) NULL;
   ALTER TABLE gm_purchase_items ADD COLUMN IF NOT EXISTS track_expiry BOOLEAN NOT NULL DEFAULT FALSE;
+  ALTER TABLE gm_purchase_items ADD COLUMN IF NOT EXISTS received_quantity NUMERIC(14, 4) NOT NULL DEFAULT 0;
   ALTER TABLE gm_categories ADD COLUMN IF NOT EXISTS category_type TEXT NOT NULL DEFAULT 'PRODUCT';
   ALTER TABLE gm_purchases ADD COLUMN IF NOT EXISTS purchase_request_id TEXT NULL;
   ALTER TABLE gm_purchases ADD COLUMN IF NOT EXISTS purchase_request_code TEXT NULL;

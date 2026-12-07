@@ -261,7 +261,9 @@ export const AppLayout: React.FC = () => {
             entityType: 'Raw Material Request',
             title: `${reqItem.requestCode} — ${reqItem.requestedByName}`,
             subtitle: `${reqItem.requestedQty} ${reqItem.unit} · ${reqItem.status}`,
-            route: '/raw-materials?tab=requests',
+            route: can('inventory', 'view')
+              ? '/inventory?tab=rawMaterialQueue'
+              : '/raw-materials?tab=requests',
           });
         }
       }
@@ -309,7 +311,7 @@ export const AppLayout: React.FC = () => {
   };
 
   const visibleNavItems = useMemo(
-    () => NAV_ITEMS.filter((item) => can(item.module, 'view')),
+    () => NAV_ITEMS.filter((item) => item.module === 'dashboard' || can(item.module, 'view')),
     [can]
   );
 
@@ -343,15 +345,24 @@ export const AppLayout: React.FC = () => {
     [visibleAlerts]
   );
 
-  const pendingReqsCount = useMemo(
-    () => (data?.requisitions || []).filter((r) => r.status === 'PENDING').length,
-    [data?.requisitions]
-  );
+  const pendingReqsCount = useMemo(() => {
+    const allowedSet = new Set(allowedBranches.map((b) => b.id));
+    return (data?.requisitions || []).filter(
+      (r) =>
+        !r.deletedAt &&
+        r.status === 'PENDING' &&
+        (hasAllBranches || allowedSet.has(r.branchId))
+    ).length;
+  }, [data?.requisitions, allowedBranches, hasAllBranches]);
 
   const pendingPurchasesCount = useMemo(
     () =>
       (data?.purchases || []).filter(
-        (p) => !p.deletedAt && (p.status === 'PENDING_VERIFICATION' || p.status === 'VERIFIED')
+        (p) =>
+          !p.deletedAt &&
+          (p.status === 'PENDING_VERIFICATION' ||
+            p.status === 'VERIFIED' ||
+            p.status === 'PARTIALLY_RECEIVED')
       ).length,
     [data?.purchases]
   );
@@ -572,6 +583,7 @@ export const AppLayout: React.FC = () => {
                   location.pathname === '/inventory' &&
                   !currentActionParam &&
                   currentTabParam !== 'receiveQueue' &&
+                  currentTabParam !== 'rawMaterialQueue' &&
                   currentTabParam !== 'purchaseRequests',
               },
               {
@@ -590,6 +602,16 @@ export const AppLayout: React.FC = () => {
                 visible: true,
                 isActive:
                   location.pathname === '/inventory' && currentTabParam === 'receiveQueue',
+              },
+              {
+                label: 'Raw Material Queue',
+                to: '/inventory?tab=rawMaterialQueue',
+                icon: ClipboardList,
+                visible: true,
+                badge: pendingReqsCount > 0 ? pendingReqsCount : undefined,
+                isActive:
+                  location.pathname === '/inventory' &&
+                  currentTabParam === 'rawMaterialQueue',
               },
               {
                 label: 'Receive Stock',

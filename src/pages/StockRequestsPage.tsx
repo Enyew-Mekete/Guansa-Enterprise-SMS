@@ -129,7 +129,7 @@ export const StockRequestsPage: React.FC = () => {
   const getCategoryName = (categoryId?: string) =>
     categories.find((c) => c.id === categoryId)?.name || 'Uncategorized';
 
-  const canApprove = can('requisitions', 'update');
+  const canApprove = can('requisitions', 'update') || can('inventory', 'update');
   const canManageApproved =
     user?.roleId === 'role-super-admin' ||
     (user?.roleName || '').trim().toLowerCase() === 'super admin' ||

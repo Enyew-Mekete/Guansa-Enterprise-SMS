@@ -226,7 +226,8 @@ systemRouter.get('/bootstrap', requireAuth, (req: AuthedRequest, res) => {
             )
             .map(sanitizeUser)
         : [],
-    deviceSessions: perms.modules.settings.view ? db.deviceSessions.slice(0, 100) : [],
+    deviceSessions:
+      hasFullDashboard || perms.modules.settings.view ? db.deviceSessions.slice(0, 100) : [],
     categories: db.categories.filter((c) => !c.deletedAt),
     products: db.products.filter((p) => !p.deletedAt),
     batches: db.batches
@@ -256,8 +257,11 @@ systemRouter.get('/bootstrap', requireAuth, (req: AuthedRequest, res) => {
           allowedSet.has(t.toBranchId))
     ),
     requisitions:
-      hasFullDashboard || perms.modules.requisitions?.view
-        ? canSeeAllAllocations
+      hasFullDashboard ||
+      perms.modules.requisitions?.view ||
+      perms.modules.inventory?.view ||
+      perms.modules.inventory?.update
+        ? canSeeAllAllocations || perms.modules.inventory?.view
           ? allReqs
           : allReqs.filter((r) => r.requestedById === actor.id)
         : [],
@@ -298,7 +302,7 @@ systemRouter.get('/bootstrap', requireAuth, (req: AuthedRequest, res) => {
     alerts: db.alerts
       .filter(
         (a) =>
-          isAlertVisibleForPermissions(a.type, perms) &&
+          (hasFullDashboard || isAlertVisibleForPermissions(a.type, perms)) &&
           (allBranchesAllowed ||
             isAlertInBranchScope(a, allBranches, productsById, activeUsers, allowedSet))
       )

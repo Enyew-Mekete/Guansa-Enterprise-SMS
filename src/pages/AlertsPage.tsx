@@ -437,7 +437,9 @@ export const AlertsPage: React.FC = () => {
                               Request Purchase
                             </button>
                           )}
-                        {a.productId && can('purchases', 'create') && (
+                        {a.productId &&
+                          can('purchases', 'create') &&
+                          ['LOW_STOCK', 'OUT_OF_STOCK', 'REORDER_TRIGGER'].includes(a.type) && (
                           <button
                             type="button"
                             onClick={() => {
@@ -544,7 +546,9 @@ export const AlertsPage: React.FC = () => {
                         Request
                       </button>
                     )}
-                  {a.productId && can('purchases', 'create') && (
+                  {a.productId &&
+                    can('purchases', 'create') &&
+                    ['LOW_STOCK', 'OUT_OF_STOCK', 'REORDER_TRIGGER'].includes(a.type) && (
                     <button
                       type="button"
                       onClick={() => {

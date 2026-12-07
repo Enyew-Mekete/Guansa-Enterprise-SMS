@@ -352,8 +352,20 @@ export const ReportsPage: React.FC = () => {
     const taxCollected = filteredSales.reduce((s, x) => s + x.tax, 0);
     const totalCogs = filteredSales.reduce((s, x) => s + x.totalCogs, 0);
     const purchaseSpend = filteredPurchases
-      .filter((p) => (p.status || 'RECEIVED') === 'RECEIVED')
-      .reduce((s, x) => s + x.totalAmount, 0);
+      .filter((p) => {
+        const st = p.status || 'RECEIVED';
+        return st === 'RECEIVED' || st === 'PARTIALLY_RECEIVED';
+      })
+      .reduce((s, x) => {
+        if ((x.status || 'RECEIVED') === 'RECEIVED') {
+          return s + x.totalAmount;
+        }
+        const partialSum = x.items.reduce(
+          (ls, it) => ls + Number(it.receivedQuantity ?? 0) * Number(it.unitCost || 0),
+          0
+        );
+        return s + partialSum;
+      }, 0);
     const wastageLoss = movements
       .filter(
         (m) =>

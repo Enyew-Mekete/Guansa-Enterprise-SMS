@@ -324,6 +324,10 @@ export async function loadDatabaseFromPostgres(pool: Pool): Promise<AppDatabase>
       reorderLevel: row.reorder_level !== null && row.reorder_level !== undefined ? Number(row.reorder_level) : undefined,
       trackExpiry: Boolean(row.track_expiry),
       quantity: Number(row.quantity ?? 0),
+      receivedQuantity:
+        row.received_quantity !== null && row.received_quantity !== undefined
+          ? Number(row.received_quantity)
+          : undefined,
       unitCost: Number(row.unit_cost ?? 0),
       batchNumber: row.batch_number ?? undefined,
       expiryDate: row.expiry_date ?? null,
@@ -1216,9 +1220,9 @@ export async function syncDatabaseToPostgres(
           INSERT INTO gm_purchase_items (
             id, purchase_id, line_index, product_id, material_name, category_id, category_name,
             sku, barcode, unit, variant, reorder_level, track_expiry,
-            quantity, unit_cost, batch_number, expiry_date
+            quantity, received_quantity, unit_cost, batch_number, expiry_date
           )
-          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17);
+          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18);
           `,
           [
             `${pur.id}-item-${idx}`,
@@ -1235,6 +1239,7 @@ export async function syncDatabaseToPostgres(
             item.reorderLevel ?? null,
             Boolean(item.trackExpiry),
             item.quantity,
+            item.receivedQuantity ?? 0,
             item.unitCost,
             item.batchNumber ?? null,
             item.expiryDate ?? null,

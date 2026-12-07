@@ -21,9 +21,18 @@ import {pushAlert} from '../services/inventoryService.ts';
 
 export const requisitionsRouter = Router();
 
-requisitionsRouter.get('/requisitions', requireAuth, requirePermission('requisitions', 'view'), (req: AuthedRequest, res) => {
+requisitionsRouter.get('/requisitions', requireAuth, (req: AuthedRequest, res) => {
   const db = getDb();
   const perms = req.authPermissions!;
+  const hasRequisitionAccess = Boolean(
+    perms.modules.requisitions?.view ||
+      perms.modules.inventory?.view ||
+      perms.modules.inventory?.update
+  );
+  if (!hasRequisitionAccess) {
+    res.status(403).json({error: 'Permission denied: Inventory or Requisitions view required'});
+    return;
+  }
   const allBranchesAllowed = hasAllBranchAccess(req.authUser!, db);
   const allowedSet = new Set(getUserAllowedBranchIds(req.authUser!, db));
   const canSeeAll = Boolean(
@@ -32,6 +41,7 @@ requisitionsRouter.get('/requisitions', requireAuth, requirePermission('requisit
       perms.modules.inventory?.update ||
       perms.modules.reports?.view
   );
+  const canSeeAllReqs = Boolean(canSeeAll || perms.modules.inventory?.view);
   const reqs = (db.requisitions || []).filter(
     (r) => !r.deletedAt && (allBranchesAllowed || allowedSet.has(r.branchId))
   );
@@ -48,7 +58,7 @@ requisitionsRouter.get('/requisitions', requireAuth, requirePermission('requisit
     );
   });
   res.json({
-    requisitions: canSeeAll ? reqs : reqs.filter((r) => r.requestedById === req.authUser!.id),
+    requisitions: canSeeAllReqs ? reqs : reqs.filter((r) => r.requestedById === req.authUser!.id),
     allocations: canSeeAll ? allocs : allocs.filter((a) => a.salesPersonId === req.authUser!.id),
   });
 });
@@ -167,7 +177,14 @@ requisitionsRouter.post('/requisitions', requireAuth, requirePermission('requisi
   }
 });
 
-requisitionsRouter.put('/requisitions/:id/review', requireAuth, requirePermission('requisitions', 'update'), (req: AuthedRequest, res) => {
+requisitionsRouter.put('/requisitions/:id/review', requireAuth, (req: AuthedRequest, res) => {
+  const perms = req.authPermissions!;
+  if (!perms.modules.inventory?.update && !perms.modules.requisitions?.update) {
+    res.status(403).json({
+      error: 'Permission denied: Inventory Update or Requisition Update required',
+    });
+    return;
+  }
   const {decision, approvedQty, reviewNotes} = req.body as {
     decision?: 'APPROVED' | 'REJECTED';
     approvedQty?: number;

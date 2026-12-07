@@ -635,7 +635,7 @@ export const RolesPage: React.FC = () => {
                 Privileges
               </h3>
               <p className="text-xs text-black dark:text-white">
-                Turn each permission on or off for this role.
+                Turn each permission on or off for this role. Dashboard appears for all users scoped to their role; enabling all 5 Dashboard checkboxes (<strong>All</strong>) unlocks the Full Executive Dashboard.
               </p>
             </div>
             <button
@@ -703,12 +703,17 @@ export const RolesPage: React.FC = () => {
             </table>
           </div>
 
-          <div className="rounded-xl border border-[var(--brand-primary)] bg-white dark:bg-slate-900 p-4 space-y-2">
-            <p className="text-xs font-semibold" style={{color: 'var(--brand-primary)'}}>
-              Special Administrative Actions
-            </p>
-            <div className="flex flex-wrap gap-6 text-xs text-black dark:text-white">
-              <label className="inline-flex items-center gap-2 cursor-pointer">
+          <div className="rounded-xl border border-[var(--brand-primary)] bg-white dark:bg-slate-900 p-4 space-y-3">
+            <div>
+              <p className="text-xs font-semibold" style={{color: 'var(--brand-primary)'}}>
+                Special Administrative Actions (5 Special Privileges)
+              </p>
+              <p className="text-[11px] text-slate-600 dark:text-slate-400">
+                Toggle elevated workflow controls beyond standard module View/Add/Edit/Delete/Export checks.
+              </p>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs text-black dark:text-white">
+              <label className="flex items-start gap-2.5 rounded-lg border border-slate-200 dark:border-slate-800 p-2.5 cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/50">
                 <input
                   type="checkbox"
                   checked={permissions.special.resetPassword}
@@ -718,10 +723,17 @@ export const RolesPage: React.FC = () => {
                       special: {...p.special, resetPassword: e.target.checked},
                     }))
                   }
+                  className="mt-0.5 w-4 h-4 accent-[var(--brand-primary)] shrink-0"
                 />
-                Reset User Passwords
+                <span>
+                  <span className="font-semibold block">Reset User Passwords</span>
+                  <span className="text-[11px] text-slate-600 dark:text-slate-400">
+                    Allows issuing temporary password resets in Users Management and forcing a password change on next login.
+                  </span>
+                </span>
               </label>
-              <label className="inline-flex items-center gap-2 cursor-pointer">
+
+              <label className="flex items-start gap-2.5 rounded-lg border border-slate-200 dark:border-slate-800 p-2.5 cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/50">
                 <input
                   type="checkbox"
                   checked={permissions.special.manageUsers}
@@ -731,10 +743,17 @@ export const RolesPage: React.FC = () => {
                       special: {...p.special, manageUsers: e.target.checked},
                     }))
                   }
+                  className="mt-0.5 w-4 h-4 accent-[var(--brand-primary)] shrink-0"
                 />
-                Manage Users & Lockout
+                <span>
+                  <span className="font-semibold block">Manage Users &amp; Lockout</span>
+                  <span className="text-[11px] text-slate-600 dark:text-slate-400">
+                    Allows enabling/disabling user accounts, clearing failed-login lockouts, and updating branch scopes.
+                  </span>
+                </span>
               </label>
-              <label className="inline-flex items-center gap-2 cursor-pointer">
+
+              <label className="flex items-start gap-2.5 rounded-lg border border-slate-200 dark:border-slate-800 p-2.5 cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/50">
                 <input
                   type="checkbox"
                   checked={permissions.special.manualRecipeOverride}
@@ -744,10 +763,17 @@ export const RolesPage: React.FC = () => {
                       special: {...p.special, manualRecipeOverride: e.target.checked},
                     }))
                   }
+                  className="mt-0.5 w-4 h-4 accent-[var(--brand-primary)] shrink-0"
                 />
-                Manual Recipe Raw Material Override
+                <span>
+                  <span className="font-semibold block">Manual Recipe Raw Material Override</span>
+                  <span className="text-[11px] text-slate-600 dark:text-slate-400">
+                    Enables Manual Override in Recipe Preparation (clickable only when Available Raw Material is empty/short) &amp; POS Checkout without deducting warehouse store stock.
+                  </span>
+                </span>
               </label>
-              <label className="inline-flex items-center gap-2 cursor-pointer">
+
+              <label className="flex items-start gap-2.5 rounded-lg border border-slate-200 dark:border-slate-800 p-2.5 cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/50">
                 <input
                   type="checkbox"
                   checked={Boolean(permissions.special.viewAllStockAllocations)}
@@ -757,10 +783,19 @@ export const RolesPage: React.FC = () => {
                       special: {...p.special, viewAllStockAllocations: e.target.checked},
                     }))
                   }
+                  className="mt-0.5 w-4 h-4 accent-[var(--brand-primary)] shrink-0"
                 />
-                View All Staff Raw Material Allocations & Variance
+                <span>
+                  <span className="font-semibold block">
+                    View All Staff Raw Material Allocations &amp; Variance
+                  </span>
+                  <span className="text-[11px] text-slate-600 dark:text-slate-400">
+                    Allows viewing all staff ALC-* raw-material batches, My Usage tabs, and Loss/Normal/More variance across allowed branches.
+                  </span>
+                </span>
               </label>
-              <label className="inline-flex items-center gap-2 cursor-pointer">
+
+              <label className="flex items-start gap-2.5 rounded-lg border border-slate-200 dark:border-slate-800 p-2.5 cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/50 md:col-span-2">
                 <input
                   type="checkbox"
                   checked={Boolean(permissions.special.manageApprovedRequisitions)}
@@ -770,8 +805,16 @@ export const RolesPage: React.FC = () => {
                       special: {...p.special, manageApprovedRequisitions: e.target.checked},
                     }))
                   }
+                  className="mt-0.5 w-4 h-4 accent-[var(--brand-primary)] shrink-0"
                 />
-                Reverse & Edit Approved Raw Material Requests
+                <span>
+                  <span className="font-semibold block">
+                    Reverse &amp; Edit Approved Raw Material Requests
+                  </span>
+                  <span className="text-[11px] text-slate-600 dark:text-slate-400">
+                    Allows reversing approved raw material requests (returning unused stock back to warehouse) or editing approved quantities/branches in Inventory &gt; Raw Material Queue and Raw Materials &gt; Requisition Queue.
+                  </span>
+                </span>
               </label>
             </div>
           </div>

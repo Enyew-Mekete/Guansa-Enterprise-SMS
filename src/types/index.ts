@@ -227,6 +227,7 @@ export interface PurchaseItem {
   reorderLevel?: number;
   trackExpiry?: boolean;
   quantity: number;
+  receivedQuantity?: number;
   unitCost: number;
   batchNumber?: string;
   expiryDate?: string | null;
@@ -236,6 +237,7 @@ export type PurchaseStatus =
   | 'DRAFT'
   | 'PENDING_VERIFICATION'
   | 'VERIFIED'
+  | 'PARTIALLY_RECEIVED'
   | 'RECEIVED'
   | 'REJECTED';
 

@@ -471,6 +471,28 @@ export const RecipesPage: React.FC = () => {
   const handleProduce = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!produceRecipe) return;
+    const resolvedBranchId =
+      prodBranchId ||
+      allowedBranches.find((b) => b.id === user?.branchId)?.id ||
+      allowedBranches[0]?.id ||
+      '';
+    const countVal = Number(batchesCount) > 0 ? Number(batchesCount) : 0;
+    const hasGap = produceRecipe.ingredients.some((ing) => {
+      const ingProd = products.find((p) => p.id === ing.ingredientId && !p.deletedAt);
+      if (!ingProd) return true;
+      const needed = Number((ing.quantity * (countVal || 1)).toFixed(4));
+      const activeAllocs = allocations.filter(
+        (a) =>
+          a.status === 'ACTIVE' &&
+          a.productId === ing.ingredientId &&
+          (!resolvedBranchId || a.branchId === resolvedBranchId)
+      );
+      const allocRem = Number(
+        activeAllocs.reduce((s, a) => s + a.remainingQty, 0).toFixed(4)
+      );
+      return activeAllocs.length === 0 || allocRem <= 0 || allocRem + 0.0001 < needed;
+    });
+    const effectiveOverride = Boolean(manualOverride && hasGap);
     setSaving(true);
     try {
       const res = await api.post<{
@@ -480,11 +502,8 @@ export const RecipesPage: React.FC = () => {
         productionRecord?: RecipeProductionRecord;
       }>(`/recipes/${produceRecipe.id}/produce`, {
         batchesCount: Number(batchesCount),
-        branchId:
-          prodBranchId ||
-          allowedBranches.find((b) => b.id === user?.branchId)?.id ||
-          allowedBranches[0]?.id,
-        manualOverride,
+        branchId: resolvedBranchId,
+        manualOverride: effectiveOverride,
       });
       if (res.data.overrideWarning) {
         toast(
@@ -1688,63 +1707,86 @@ export const RecipesPage: React.FC = () => {
                     <p className="text-[11px] font-semibold">
                       Raw Materials Deducted (Available Raw Material Only — Store Stock Is Never Reduced):
                     </p>
-                    {produceRecipe.ingredients.map((ing, idx) => {
-                      const p = products.find((x) => x.id === ing.ingredientId);
-                      const needed = Number((ing.quantity * batchNum).toFixed(4));
-                      const activeAllocs = allocations.filter(
-                        (a) =>
-                          a.status === 'ACTIVE' &&
-                          a.productId === ing.ingredientId &&
-                          a.branchId === prodBranchId
-                      );
-                      const approvedSum = Number(
-                        activeAllocs.reduce((s, a) => s + a.allocatedQty, 0).toFixed(4)
-                      );
-                      const usedSum = Number(
-                        activeAllocs.reduce((s, a) => s + a.usedQty, 0).toFixed(4)
-                      );
-                      const allocRem = Number(
-                        activeAllocs.reduce((s, a) => s + a.remainingQty, 0).toFixed(4)
-                      );
-                      const short = !manualOverride && allocRem + 0.0001 < needed;
-                      const isEmptyOverride = manualOverride && allocRem + 0.0001 < needed;
-                      const allocRemAfter = Math.max(0, Number((allocRem - needed).toFixed(4)));
-                      const allocCodes = activeAllocs.map((a) => a.allocationCode).join(', ');
-                      return (
-                        <div key={idx} className="space-y-0.5 text-[11px] border-t border-[var(--brand-primary)]/10 pt-1.5">
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="font-semibold">
-                              {p?.name || ing.ingredientId}{' '}
-                              <span className="font-mono font-normal">
-                                ({allocCodes || p?.id || ing.ingredientId})
+                    {(() => {
+                      const targetBranchForGap =
+                        prodBranchId ||
+                        allowedBranches.find((b) => b.id === user?.branchId)?.id ||
+                        allowedBranches[0]?.id ||
+                        '';
+                      const gapExists = produceRecipe.ingredients.some((ing) => {
+                        const p = products.find((x) => x.id === ing.ingredientId && !x.deletedAt);
+                        if (!p) return true;
+                        const needed = Number((ing.quantity * batchNum).toFixed(4));
+                        const activeAllocs = allocations.filter(
+                          (a) =>
+                            a.status === 'ACTIVE' &&
+                            a.productId === ing.ingredientId &&
+                            (!targetBranchForGap || a.branchId === targetBranchForGap)
+                        );
+                        const allocRem = Number(
+                          activeAllocs.reduce((s, a) => s + a.remainingQty, 0).toFixed(4)
+                        );
+                        return activeAllocs.length === 0 || allocRem <= 0 || allocRem + 0.0001 < needed;
+                      });
+                      const effectiveOverride = manualOverride && gapExists;
+                      return produceRecipe.ingredients.map((ing, idx) => {
+                        const p = products.find((x) => x.id === ing.ingredientId);
+                        const needed = Number((ing.quantity * batchNum).toFixed(4));
+                        const activeAllocs = allocations.filter(
+                          (a) =>
+                            a.status === 'ACTIVE' &&
+                            a.productId === ing.ingredientId &&
+                            a.branchId === prodBranchId
+                        );
+                        const approvedSum = Number(
+                          activeAllocs.reduce((s, a) => s + a.allocatedQty, 0).toFixed(4)
+                        );
+                        const usedSum = Number(
+                          activeAllocs.reduce((s, a) => s + a.usedQty, 0).toFixed(4)
+                        );
+                        const allocRem = Number(
+                          activeAllocs.reduce((s, a) => s + a.remainingQty, 0).toFixed(4)
+                        );
+                        const short = !effectiveOverride && allocRem + 0.0001 < needed;
+                        const isEmptyOverride = effectiveOverride && allocRem + 0.0001 < needed;
+                        const allocRemAfter = Math.max(0, Number((allocRem - needed).toFixed(4)));
+                        const allocCodes = activeAllocs.map((a) => a.allocationCode).join(', ');
+                        return (
+                          <div key={idx} className="space-y-0.5 text-[11px] border-t border-[var(--brand-primary)]/10 pt-1.5">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-semibold">
+                                {p?.name || ing.ingredientId}{' '}
+                                <span className="font-mono font-normal">
+                                  ({allocCodes || p?.id || ing.ingredientId})
+                                </span>
                               </span>
-                            </span>
-                            <span
-                              className={
-                                short
-                                  ? 'text-red-600 dark:text-red-400 font-bold font-mono'
-                                  : isEmptyOverride
-                                  ? 'text-amber-600 dark:text-amber-400 font-bold font-mono'
-                                  : 'font-mono font-semibold'
-                              }
-                            >
-                              -{needed} {ing.unit}
-                            </span>
+                              <span
+                                className={
+                                  short
+                                    ? 'text-red-600 dark:text-red-400 font-bold font-mono'
+                                    : isEmptyOverride
+                                    ? 'text-amber-600 dark:text-amber-400 font-bold font-mono'
+                                    : 'font-mono font-semibold'
+                                }
+                              >
+                                -{needed} {ing.unit}
+                              </span>
+                            </div>
+                            <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[10.5px] text-black/80 dark:text-white/80">
+                              <span>
+                                SKU: {p?.sku || '—'} · Barcode: {p?.barcode || '—'} · {getCategoryName(p?.categoryId)}
+                              </span>
+                              <span>
+                                {activeAllocs.length > 0
+                                  ? `App: ${approvedSum} · Used: ${usedSum} · Avail: ${allocRem} → ${allocRemAfter} ${ing.unit}`
+                                  : `Available Raw Material: 0 ${ing.unit} (Empty)`}
+                                {isEmptyOverride && ' · Override'}
+                              </span>
+                            </div>
                           </div>
-                          <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[10.5px] text-black/80 dark:text-white/80">
-                            <span>
-                              SKU: {p?.sku || '—'} · Barcode: {p?.barcode || '—'} · {getCategoryName(p?.categoryId)}
-                            </span>
-                            <span>
-                              {activeAllocs.length > 0
-                                ? `App: ${approvedSum} · Used: ${usedSum} · Avail: ${allocRem} → ${allocRemAfter} ${ing.unit}`
-                                : `Available Raw Material: 0 ${ing.unit} (Empty)`}
-                              {isEmptyOverride && ' · Override'}
-                            </span>
-                          </div>
-                        </div>
-                      );
-                    })}
+                        );
+                      });
+                    })()}
                   </div>
                 )}
               </div>
@@ -1780,54 +1822,72 @@ export const RecipesPage: React.FC = () => {
                   );
                 })()}
               </div>
-              {canSpecial('manualRecipeOverride') && (
-                <div className="space-y-1.5">
-                  <label className="flex items-center gap-2 text-xs text-black dark:text-white cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={manualOverride}
-                      onChange={(e) => setManualOverride(e.target.checked)}
-                    />
-                    Manual Override (allow production even if Available Raw Material is empty/warns)
-                  </label>
-                  {manualOverride && (() => {
-                    const finishedProd = products.find((p) => p.id === produceRecipe.finishedProductId);
-                    const targetBranch =
-                      prodBranchId ||
-                      allowedBranches.find((b) => b.id === user?.branchId)?.id ||
-                      allowedBranches[0]?.id ||
-                      '';
-                    const emptyIngNames = produceRecipe.ingredients
-                      .filter((ing) => {
-                        const ingProd = products.find((p) => p.id === ing.ingredientId);
-                        if (!ingProd) return true;
-                        const storeAvail = targetBranch
-                          ? ingProd.branchStocks?.[targetBranch] ?? 0
-                          : ingProd.currentQty;
-                        const allocAvail = (data?.allocations || [])
-                          .filter(
-                            (a) =>
-                              a.status === 'ACTIVE' &&
-                              a.productId === ing.ingredientId &&
-                              (!targetBranch || a.branchId === targetBranch)
-                          )
-                          .reduce((s, a) => s + a.remainingQty, 0);
-                        return storeAvail + allocAvail < ing.quantity * (Number(batchesCount) || 1);
-                      })
-                      .map((ing) => products.find((p) => p.id === ing.ingredientId)?.name || ing.ingredientId);
-                    return (
+              {canSpecial('manualRecipeOverride') && (() => {
+                const targetBranch =
+                  prodBranchId ||
+                  allowedBranches.find((b) => b.id === user?.branchId)?.id ||
+                  allowedBranches[0]?.id ||
+                  '';
+                const checkCount = Number(batchesCount) > 0 ? Number(batchesCount) : 1;
+                const emptyIngNames = produceRecipe.ingredients
+                  .filter((ing) => {
+                    const ingProd = products.find((p) => p.id === ing.ingredientId && !p.deletedAt);
+                    if (!ingProd) return true;
+                    const needed = Number((ing.quantity * checkCount).toFixed(4));
+                    const activeAllocs = allocations.filter(
+                      (a) =>
+                        a.status === 'ACTIVE' &&
+                        a.productId === ing.ingredientId &&
+                        (!targetBranch || a.branchId === targetBranch)
+                    );
+                    const allocAvail = Number(
+                      activeAllocs.reduce((s, a) => s + a.remainingQty, 0).toFixed(4)
+                    );
+                    return activeAllocs.length === 0 || allocAvail <= 0 || allocAvail + 0.0001 < needed;
+                  })
+                  .map((ing) => products.find((p) => p.id === ing.ingredientId)?.name || ing.ingredientId);
+                const hasAvailableRawMaterialGap = emptyIngNames.length > 0;
+                const effectiveOverride = manualOverride && hasAvailableRawMaterialGap;
+                const finishedProd = products.find((p) => p.id === produceRecipe.finishedProductId);
+
+                return (
+                  <div className="space-y-1.5">
+                    <label
+                      className={`flex items-center gap-2 text-xs text-black dark:text-white ${
+                        hasAvailableRawMaterialGap
+                          ? 'cursor-pointer'
+                          : 'cursor-not-allowed opacity-60'
+                      }`}
+                      title={
+                        hasAvailableRawMaterialGap
+                          ? 'Click to enable or disable Manual Override for empty/insufficient Available Raw Material'
+                          : 'Disabled because all required ingredients currently exist sufficiently in Available Raw Material'
+                      }
+                    >
+                      <input
+                        type="checkbox"
+                        disabled={!hasAvailableRawMaterialGap}
+                        checked={effectiveOverride}
+                        onChange={(e) => setManualOverride(e.target.checked)}
+                      />
+                      Manual Override (allow production even if Available Raw Material is empty/warns)
+                    </label>
+                    {!hasAvailableRawMaterialGap && (
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        Not clickable: all recipe ingredients currently exist sufficiently in Available Raw Material.
+                      </p>
+                    )}
+                    {effectiveOverride && (
                       <div className="rounded-xl border border-amber-300 bg-amber-50/70 dark:border-amber-800 dark:bg-amber-950/30 px-3 py-2 text-[11px] font-medium text-amber-900 dark:text-amber-200">
                         Notice: Preparing <strong>{finishedProd?.name || produceRecipe.name}</strong>{' '}
                         with empty/insufficient Raw Materials:{' '}
-                        <strong>
-                          {emptyIngNames.length > 0 ? emptyIngNames.join(', ') : 'selected recipe ingredients'}
-                        </strong>
-                        . Main store &amp; future restocks will NOT be deducted for this override run.
+                        <strong>{emptyIngNames.join(', ')}</strong>. Main store &amp; future restocks
+                        will NOT be deducted for this override run.
                       </div>
-                    );
-                  })()}
-                </div>
-              )}
+                    )}
+                  </div>
+                );
+              })()}
               <div className="flex justify-end gap-2 pt-2">
                 <button
                   type="button"
