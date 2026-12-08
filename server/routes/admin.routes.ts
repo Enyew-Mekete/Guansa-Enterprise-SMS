@@ -161,7 +161,14 @@ adminRouter.patch('/alerts/:id/read', requireAuth, (req: AuthedRequest, res) => 
   const alert = db.alerts.find((a) => a.id === req.params.id);
   if (alert) {
     const perms = req.authPermissions;
-    if (!isAlertVisibleForPermissions(alert.type, perms)) {
+    const hasFullDashboard = Boolean(
+      perms?.modules?.dashboard?.view &&
+        perms?.modules?.dashboard?.create &&
+        perms?.modules?.dashboard?.update &&
+        perms?.modules?.dashboard?.delete &&
+        perms?.modules?.dashboard?.export
+    );
+    if (!hasFullDashboard && !isAlertVisibleForPermissions(alert.type, perms)) {
       res.status(403).json({error: 'Permission denied for this alert type'});
       return;
     }
@@ -196,6 +203,13 @@ adminRouter.patch('/alerts/:id/read', requireAuth, (req: AuthedRequest, res) => 
 adminRouter.post('/alerts/read-all', requireAuth, (req: AuthedRequest, res) => {
   const db = getDb();
   const perms = req.authPermissions;
+  const hasFullDashboard = Boolean(
+    perms?.modules?.dashboard?.view &&
+      perms?.modules?.dashboard?.create &&
+      perms?.modules?.dashboard?.update &&
+      perms?.modules?.dashboard?.delete &&
+      perms?.modules?.dashboard?.export
+  );
   const actor = req.authUser!;
   const allBranchesAllowed = hasAllBranchAccess(actor, db);
   const allowedSet = new Set(getUserAllowedBranchIds(actor, db));
@@ -206,7 +220,7 @@ adminRouter.post('/alerts/read-all', requireAuth, (req: AuthedRequest, res) => {
   const visibleUnread = db.alerts.filter(
     (a) =>
       !a.isRead &&
-      isAlertVisibleForPermissions(a.type, perms) &&
+      (hasFullDashboard || isAlertVisibleForPermissions(a.type, perms)) &&
       (allBranchesAllowed ||
         isAlertInBranchScope(a, allBranches, productsById, activeUsers, allowedSet))
   );
@@ -224,7 +238,7 @@ adminRouter.post('/alerts/read-all', requireAuth, (req: AuthedRequest, res) => {
     ...parseClientMeta(req),
   });
   persist();
-  res.json({success: true});
+  res.json({success: true, markedCount: visibleUnread.length});
 });
 
 adminRouter.post('/audit-logs/prune', requireAuth, requirePermission('auditLogs', 'delete'), (req: AuthedRequest, res) => {

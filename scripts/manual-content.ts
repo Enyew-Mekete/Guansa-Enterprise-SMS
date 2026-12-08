@@ -188,6 +188,12 @@ export const SYSTEM_SPECIAL_CASES: SpecialCaseGuide[] = [
     purposeAndBehavior:
       'Approving multiple requests for the same (User + Product + Branch) while an active batch exists automatically merges the new qty into that consolidated balance; distinct products stay separate ALC-* batches. Clicking "Finish Batch" settles the batch by recording Returned Qty and classifying variance as NORMAL (0), LOSS (Red, triggers Variance Loss alert), or MORE (Green).',
   },
+  {
+    optionOrRule: 'Multi-Format PEDSPOS CR V1.0.0 Import, 1 Invoice per Category & Safe 0-Stock POS Override',
+    moduleLocation: 'Sales & POS -> Import POS Sales (.xlsx, .xls, .csv, .tsv, .pdf, .json)',
+    purposeAndBehavior:
+      'Parses PEDSPOS "Sales Summary By Category" and flat POS exports across Excel, CSV/TSV, text PDF (both single-table and multi-page horizontally split Excel-to-PDF), and JSON. Interactive review lets you map/quick-add products and sync POS aliases, then creates 1 Invoice per Category (default). Stock deducts ONLY from existing Branch Product balances (Raw Materials and Available Raw Material are untouched): if a Branch Product has 0 or insufficient stock, only available units deduct (stopping at 0, never negative) and a "Safe POS Import Override" is labeled on the invoice, line item, and receipt (and excluded from stock restoration if voided).',
+  },
 ];
 
 export interface PrivilegeAndToggleGuide {
@@ -198,6 +204,160 @@ export interface PrivilegeAndToggleGuide {
   whenOn: string;
   whenOff: string;
 }
+
+export interface ModulePrivilegeMatrixGuide {
+  moduleName: string;
+  matrixKey: string;
+  viewPurpose: string;
+  createPurpose: string;
+  updatePurpose: string;
+  deletePurpose: string;
+  exportPurpose: string;
+  exampleAssignment: string;
+}
+
+export const MODULE_PRIVILEGES_COMPLETE_GUIDE: ModulePrivilegeMatrixGuide[] = [
+  {
+    moduleName: '1. Dashboard',
+    matrixKey: 'dashboard',
+    viewPurpose: 'Opens the Role-Scoped Workspace Dashboard displaying KPIs, alerts, receipt stages, and charts strictly for the user\'s permitted modules and branches.',
+    createPurpose: 'Part of the 5-action "All" executive threshold enabling executive quick-launch widgets and dashboard customization actions.',
+    updatePurpose: 'Part of the 5-action "All" executive threshold allowing interactive dashboard state and drilldown management.',
+    deletePurpose: 'Part of the 5-action "All" executive threshold reserving executive-wide operational oversight for trusted admins.',
+    exportPurpose: 'Allows exporting executive dashboard KPI/chart summaries; checking all 5 checkboxes ("All") unlocks the full Super Admin Executive Dashboard.',
+    exampleAssignment: 'Example: Inventory Officer gets View only (sees Stock & Receipt KPIs); Super Admin gets All 5 checks (sees Revenue, Purchases, Margin, Variance & Audit).',
+  },
+  {
+    moduleName: '2. Products',
+    matrixKey: 'products',
+    viewPurpose: 'Displays sellable catalog items (finished recipe products & direct-sale retail SKUs), SKU/Barcode labels, stock balances, and prices.',
+    createPurpose: 'Unlocks "+ Add Product" and Excel bulk import to register packaged Direct-POS items (e.g., Packed Water) or finished menu products.',
+    updatePurpose: 'Allows editing product Selling Price, Reorder Level, Category, Direct POS Sale eligibility, and Track Batch & Expiry settings.',
+    deletePurpose: 'Permits archiving discontinued products safely via Confirm Delete without breaking past invoices.',
+    exportPurpose: 'Enables "Export Report" (PDF, Excel, CSV, Print) for catalog audits and physical barcode label runs.',
+    exampleAssignment: 'Example: Cashier gets View (lookup barcodes/prices); Product Manager / Inventory Officer gets View + Create + Update + Export.',
+  },
+  {
+    moduleName: '3. Categories',
+    matrixKey: 'categories',
+    viewPurpose: 'Opens the separated Product Categories and Raw Material Categories directory in both sortable Table and hierarchical Tree View.',
+    createPurpose: 'Unlocks "+ Add Category" to create top-level or parent-linked Product or Raw Material categories (e.g., Dairy -> Cheese).',
+    updatePurpose: 'Allows renaming categories, reassigning parent nodes, or toggling category status between ACTIVE and INACTIVE.',
+    deletePurpose: 'Permits removing unused categories safely via Confirm Delete.',
+    exportPurpose: 'Exports category structure and item counts as PDF, Excel, CSV, or Print.',
+    exampleAssignment: 'Example: Inventory Officer gets View + Create + Update so new ingredient groups can be organized cleanly.',
+  },
+  {
+    moduleName: '4. Inventory Management',
+    matrixKey: 'inventory',
+    viewPurpose: 'Grants visibility into Current Stock (raw materials only), Batches & Expiry, Movement History, Transfers, Stock Health Reports, and Purchase Requests.',
+    createPurpose: 'Unlocks "Receive Stock" direct GRN entry and "+ Create Purchase Request (PRO/RFQ)" for warehouse restocking.',
+    updatePurpose: 'Authorizes Stock Receive Queue acceptance (full/partial), Raw Material Queue approvals, multi-item Stock Transfer Between Stores, and multi-item Stock Out / Adjustment.',
+    deletePurpose: 'Permits administrative cleanup/removal of draft or erroneous non-posted inventory records where authorized.',
+    exportPurpose: 'Exports Stock Valuation, Movement History, Transfers, and Health reports to PDF, Excel, CSV, or Print.',
+    exampleAssignment: 'Example: Store Controller gets View + Create + Update + Export; Purchasing Officer gets View only (cannot bypass GRN verification).',
+  },
+  {
+    moduleName: '5. Raw Materials Module',
+    matrixKey: 'requisitions',
+    viewPurpose: 'Displays Raw Materials Catalog, Available Raw Material (ALC-*), My Usage variance tracking, and Requisition Queue (REQ-*).',
+    createPurpose: 'Unlocks multi-line "+ Request Raw Material" so kitchen/sales staff can request raw materials from warehouse stock.',
+    updatePurpose: 'Permits Inventory Officers to Approve & Issue / Reject pending REQ-* requests and allows staff to run "Finish Batch" settlement.',
+    deletePurpose: 'Allows cancelling or deleting unapproved pending requisitions via Confirm Delete.',
+    exportPurpose: 'Exports allocation balances and Finish Batch variance sheets via PDF, Excel, CSV, or Print.',
+    exampleAssignment: 'Example: Sales Officer gets View + Create (requests ingredients & finishes batches); Sales Manager also gets Special Privilege View All Allocations.',
+  },
+  {
+    moduleName: '6. Recipe & Production',
+    matrixKey: 'recipes',
+    viewPurpose: 'Shows BOM ingredient formulas, yield units, auto-calculated raw material costs, selling margins, and Manual Override History.',
+    createPurpose: 'Unlocks "+ Create Recipe" (auto-syncing a finished menu Product) and optional "Prepare Initial Batches Now".',
+    updatePurpose: 'Permits editing recipe ratios, % markup / Selling Price, and running "Prepare" batches (deducting Available Raw Material into Products).',
+    deletePurpose: 'Allows archiving obsolete menu recipes safely via Confirm Delete.',
+    exportPurpose: 'Exports BOM recipes, ingredient cost breakdowns, and production history to PDF, Excel, CSV, or Print.',
+    exampleAssignment: 'Example: Head Chef / Sales Manager gets View + Create + Update + Export; Cashier gets View only (no recipe tampering).',
+  },
+  {
+    moduleName: '7. Purchase Management',
+    matrixKey: 'purchases',
+    viewPurpose: 'Opens Recorded Purchases (GRNs) and Purchase Requests (incoming PRO/RFQ requisitions submitted by Inventory Officers).',
+    createPurpose: 'Unlocks "Record Purchase" GRN registration directly from accepted RFQs or manual multi-line supplier deliveries.',
+    updatePurpose: 'Authorizes reviewing incoming PRO/RFQs ("Accept" selected items/quantities or "Reject" with notes) and updating open purchase records.',
+    deletePurpose: 'Allows deleting erroneous pending purchase drafts before warehouse stock verification.',
+    exportPurpose: 'Exports supplier spend, GRN logs, and RFQ summaries to PDF, Excel, CSV, or Print.',
+    exampleAssignment: 'Example: Purchasing Officer gets View + Create + Update + Export (cannot add inventory directly — must verify in Store Queue).',
+  },
+  {
+    moduleName: '8. Sales & POS',
+    matrixKey: 'sales',
+    viewPurpose: 'Displays POS order history, VAT/discount breakdowns, single-invoice receipt previews, and Sales Analytics (collapsed by default).',
+    createPurpose: 'Unlocks "+ New Sale / POS" checkout (multi-line Recipe & Direct-Sale items, %/Fixed discounts, receipt printing) and "Import POS Sales" (PEDSPOS CR V1.0.0 & multi-format Excel/CSV/PDF/JSON review & import).',
+    updatePurpose: 'Authorizes processing Bar / Direct-Sale Product Returns (restoring branch stock + logging reason) and editing eligible orders.',
+    deletePurpose: 'Restricts voiding/deleting recorded invoices strictly to authorized managers via Confirm Delete.',
+    exportPurpose: 'Exports sales registers and Print All Sales / single Print Receipt outputs.',
+    exampleAssignment: 'Example: Cashier gets View + Create + Update (POS + returns with Settings ON); Super Admin holds Delete for invoice corrections.',
+  },
+  {
+    moduleName: '9. Reports & Analytics',
+    matrixKey: 'reports',
+    viewPurpose: 'Unlocks the 6 Report Category Cards (Inventory, Purchase, Sales, Recipe, Financial P&L, Audit) plus Allocation Variance & User Activity reports with live total ETB values.',
+    createPurpose: 'Reserved for saved/custom report filter presets or scheduled BI actions where enabled.',
+    updatePurpose: 'Allows adjusting live cross-branch BI report parameters and variance filters.',
+    deletePurpose: 'Not required for standard read-only BI; included for consistent 5-action RBAC matrix completeness.',
+    exportPurpose: 'Enables top-right "Export Report" (PDF, Excel, CSV, Print) across every financial, stock, procurement, and P&L report.',
+    exampleAssignment: 'Example: Auditor gets View + Export across Reports without any Create/Update/Delete privileges in operational modules.',
+  },
+  {
+    moduleName: '10. Alerts & Notifications',
+    matrixKey: 'alerts',
+    viewPurpose: 'Grants access to the Alerts module and role/branch-scoped notifications in the top-right Notification Bell.',
+    createPurpose: 'Allows generating administrative alert dispatches or automated reorder workflow triggers.',
+    updatePurpose: 'Unlocks "Mark Read" and "Mark All Read" on alerts scoped to the user\'s role and branch.',
+    deletePurpose: 'Reserved for administrative alert cleanup (regular users use panel-only Clear without removing DB alerts).',
+    exportPurpose: 'Exports filtered Stock Reorder, Expiry, Variance Loss, and Security alert logs.',
+    exampleAssignment: 'Example: Store Controller gets View + Update + Export to acknowledge Low Stock & Expiry warnings and launch Reorder PROs.',
+  },
+  {
+    moduleName: '11. Role Management',
+    matrixKey: 'roles',
+    viewPurpose: 'Opens Dynamic Role & RBAC Matrix showing all system and custom roles, user counts, privilege coverage %, and OTP windows.',
+    createPurpose: 'Unlocks "+ Define New Role" to configure custom 75-privilege combinations for specialized staff.',
+    updatePurpose: 'Allows toggling any of the 70 module checkboxes + 5 Special Privileges and setting per-role OTP Expiration Minutes.',
+    deletePurpose: 'Permits deleting custom non-system roles safely via Confirm Delete (Super Admin system role is protected).',
+    exportPurpose: 'Allows exporting RBAC compliance matrices where enabled.',
+    exampleAssignment: 'Example: Strictly restricted to Super Admin / IT Security Admin.',
+  },
+  {
+    moduleName: '12. User Management',
+    matrixKey: 'users',
+    viewPurpose: 'Displays staff directory, Total/Active/Disabled/Online KPIs (green live presence dot), roles, and branch assignments.',
+    createPurpose: 'Unlocks "+ Create User" enforcing globally unique Username, Email, and Ethiopian Phone Number (+251/09) with OTP & branch scope.',
+    updatePurpose: 'Allows updating staff names, phone/email, role, branch assignments, and Per-User OTP enforcement.',
+    deletePurpose: 'Permits archiving departed staff via Confirm Delete while preserving historical transactions.',
+    exportPurpose: 'Exports user directory and access provisioning rosters for IT/HR audits.',
+    exampleAssignment: 'Example: Super Admin gets full CRUD + Special Privileges (manageUsers & resetPassword).',
+  },
+  {
+    moduleName: '13. Audit Logs',
+    matrixKey: 'auditLogs',
+    viewPurpose: 'Unlocks the immutable Enterprise Audit Trail (Table + Timeline views) and User/Module activity analytics charts.',
+    createPurpose: 'Reserved for system event ingestion.',
+    updatePurpose: 'Allows configuring audit filter views and retention checks.',
+    deletePurpose: 'Unlocks "Retention Policy" pruning of expired audit logs older than the configured retention days.',
+    exportPurpose: 'Exports tamper-evident audit trails to PDF, Excel, CSV, or Print for external auditors.',
+    exampleAssignment: 'Example: External Auditor gets View + Export (cannot delete/prune logs); Super Admin holds Delete for Retention Policy pruning.',
+  },
+  {
+    moduleName: '14. System Configuration',
+    matrixKey: 'settings',
+    viewPurpose: 'Displays the 8 clickable Settings Studio cards (Company & Branches, Theme, Inventory & Alerts, Sales, Purchases, Recipes, Security, Audit & Mail).',
+    createPurpose: 'Unlocks "+ Add Branch" store creation inside Company & Branches.',
+    updatePurpose: 'Authorizes saving Theme colors, Card Border Method, Tax/VAT, Reorder & Expiry thresholds, OTP rules, SMS/SMTP gateways, and branch edits.',
+    deletePurpose: 'Allows archiving inactive branches via Confirm Delete.',
+    exportPurpose: 'Permits exporting configuration & branch directories where enabled.',
+    exampleAssignment: 'Example: Super Admin holds View + Create + Update + Delete; Branch Managers have zero Settings access.',
+  },
+];
 
 export const SPECIAL_PRIVILEGES_AND_TOGGLES_GUIDE: PrivilegeAndToggleGuide[] = [
   {
@@ -460,9 +620,75 @@ export const SPECIAL_PRIVILEGES_AND_TOGGLES_GUIDE: PrivilegeAndToggleGuide[] = [
     purposeAndReason:
       'Reduces eye strain across bright retail counters and low-light back-office shifts while preserving configured primary, heading, and border colors.',
     whenOn:
-      'Dark Mode switches workspace surfaces to deep slate with high-contrast text and borders; Light Mode restores crisp off-white enterprise surfaces.',
+      'Dark Mode switches workspace surfaces to deep slate with high-contrast text and borders (Example: evening bar/restaurant shift switches to Dark Mode in 1 click).',
     whenOff:
       'Returns immediately to clean daylight Light Mode polarity.',
+  },
+  {
+    name: 'Notification Panel "Mark All Read" & Panel-Only "Clear"',
+    category: 'Module On/Off',
+    location: 'Top-Right Notification Bell Popover -> Footer Actions',
+    purposeAndReason:
+      'Separates acknowledging unread alerts (Mark All Read across database & UI) from tidying the top-right bell popup temporarily (Clear) without deleting permanent operational alerts.',
+    whenOn:
+      'Clicking "Mark All Read" immediately sets all visible alerts read and removes the red unread badge (persisting even on next sync). Clicking "Clear" beside "View all alerts" empties the popup feed immediately while preserving all records inside the Alerts module; any newly generated future alerts still appear.',
+    whenOff:
+      'Unread alerts keep the red counter badge on the Notification Bell until read individually or acknowledged in batch.',
+  },
+  {
+    name: 'Top-Right Dropdown Auto-Close & Single-Click Controls',
+    category: 'Module On/Off',
+    location: 'Top Header -> User Guide, Notification Bell & User Profile Menus',
+    purposeAndReason:
+      'Prevents overlapping header popovers and extra clicks across all user roles by ensuring deterministic single-click toggling and automatic dismissal.',
+    whenOn:
+      'One click opens or closes the menu cleanly across every role (Super Admin, Inventory, Purchase, Sales, Cashier). Clicking outside, pressing Escape, clicking Theme/Sync, or navigating to another page automatically closes the open dropdown.',
+    whenOff:
+      'N/A — always active globally across all roles for consistent enterprise UX.',
+  },
+  {
+    name: 'Multi-Item Prepend Ordering (+ Add Item / + Add Material Line / + Add Ingredient)',
+    category: 'Module On/Off',
+    location: 'Stock Transfer, Stock Out, PRO/RFQ, Purchases, Raw Material Request, POS & Recipes',
+    purposeAndReason:
+      'Eliminates scrolling to the bottom of long forms when adding multiple raw materials or sale items by placing every newly added row right at the top.',
+    whenOn:
+      'Clicking "+ Add Item" (e.g., transferring Sugar then Roasted Coffee in Stock Transfer, or logging Milk + Cream spoilage in Stock Out) places the newest line at index 0 while retaining edit/remove controls before saving.',
+    whenOff:
+      'N/A — standardized across all multi-item entry forms.',
+  },
+  {
+    name: 'POS Discount Type Toggle (% Percentage vs Fixed ETB Pre-VAT)',
+    category: 'Module On/Off',
+    location: 'Sales & POS -> + New Sale / POS Checkout',
+    purposeAndReason:
+      'Supports both promotional percentage discounts (capped by Settings Max Discount %) and exact fixed-amount customer courtesy discounts prior to VAT calculation.',
+    whenOn:
+      'Selecting "% Percentage" caps discount at Settings -> Sales Settings -> Max Discount % (e.g., 10% off 1,000 ETB = 900 ETB taxable subtotal); selecting "Fixed (ETB)" deducts an exact Birr amount before VAT.',
+    whenOff:
+      'If Settings "Allow POS Discounts" is OFF, discount inputs are disabled and invoices bill at full catalog subtotal + VAT.',
+  },
+  {
+    name: 'Card Border Display Method (Hairline / Accent / Elevated)',
+    category: 'Settings On/Off',
+    location: 'Settings -> Theme & Appearance -> Card Border Color & Display Method',
+    purposeAndReason:
+      'Lets administrators match UI visual weight to store displays and corporate branding alongside configurable Card Border Color and Page Title/Heading Color.',
+    whenOn:
+      'Selecting Accent renders 1.5px framed card borders using the configured Card Border Color; Elevated adds soft enterprise shadow depth; Hairline keeps crisp 1px borders.',
+    whenOff:
+      'Clearing custom Card Border Color reverts cards cleanly to default neutral light/dark slate framing.',
+  },
+  {
+    name: 'Category & Branch Store Status Toggle (Active vs Inactive)',
+    category: 'Module On/Off',
+    location: 'Categories -> Edit Category & Settings -> Company & Branches -> Edit Branch',
+    purposeAndReason:
+      'Retires seasonal categories or temporarily closed outlets from daily selection dropdowns without breaking historical sales, GRNs, or ledger links.',
+    whenOn:
+      'ACTIVE makes the category or branch selectable across purchases, transfers, recipes, and POS checkouts (Example: Bole Outlet active for daily POS).',
+    whenOff:
+      'INACTIVE hides/filters the entry from new transactions while keeping past reports and audit trails intact.',
   },
 ];
 
@@ -617,10 +843,10 @@ export const MODULE_GUIDE_SECTIONS: ModuleGuideSection[] = [
           'Click "+ Add Product", select "Product Name" from Available Raw Materials (Cost Price ETB inherits automatically), choose a Product Category (e.g., Soft Drink, Cold Drink), enter Selling Price, Reorder Level (pre-filled from Settings), and auto-suggested SKU & Barcode. Leave Opening Quantity at 0 to await Inventory receipt (or enter > 0 for verified opening stock), and toggle "Direct POS Sale", "Track Batch & Expiry Dates", and "Finished / Menu Item".',
       },
       {
-        action: 'Edit Product & Quick Actions',
+        action: 'Edit Product, POS Import Aliases & Quick Actions',
         permission: 'Products -> Update',
         steps:
-          'Click Edit on any product row to adjust Selling Price, Product Category, Direct POS Sale eligibility, Track Batch & Expiry Dates, barcode, or reorder threshold. Cost Price continues syncing from the source raw material or recipe; before-and-after values log to Audit Logs.',
+          'Click Edit on any product row to adjust Selling Price, Product Category, Direct POS Sale eligibility, Track Batch & Expiry Dates, POS Import Aliases (comma-separated PEDSPOS item names synced during sales imports), barcode, or reorder threshold. Cost Price continues syncing from the source raw material or recipe; before-and-after values log to Audit Logs.',
       },
       {
         action: 'Generate & Print Barcode / QR Label',
@@ -706,16 +932,16 @@ export const MODULE_GUIDE_SECTIONS: ModuleGuideSection[] = [
           'Open the Inventory dropdown in the left sidebar and click "Receive Stock". Select Raw Material (displays Raw Materials only alongside Category — finished products are excluded), Destination Branch, Quantity Received, Unit Cost, Receiving Type (GRN_RECEIVE / PURCHASE_RECEIVE / SUPPLIER_RECEIVE), Batch Number, and optional Expiry Date, then save.',
       },
       {
-        action: 'Stock Transfer Between Stores (Sidebar: Inventory -> Stock Transfer)',
+        action: 'Multi-Item Stock Transfer Between Stores (Sidebar: Inventory -> Stock Transfer)',
         permission: 'Inventory -> Update',
         steps:
-          'Click "Stock Transfer" in the sidebar Inventory dropdown. Choose From Branch and To Branch, then select "Raw Material / Transfer Item" — the dropdown automatically displays ONLY Raw Materials currently available with positive stock (> 0) in the selected source branch (never Products or out-of-stock items). Enter Quantity to Transfer and Transfer Notes to move raw material stock atomically between stores.',
+          'Click "Stock Transfer" in the sidebar Inventory dropdown. Choose From Branch and To Branch, then use "+ Add Item" to transfer one or multiple Raw Materials together (newly added items appear immediately at the top so long lists stay effortless to edit). Each line selects from Raw Materials holding positive stock (> 0) in the From Branch; you can add, edit quantities, or remove items freely before saving. On submit, the system validates cumulative branch quantities atomically and creates linked branch transfer rows sharing one TRF-* code (Example: transfer 10 KG Sugar + 5 KG Roasted Coffee from Main Warehouse to Bole Outlet in one operation).',
       },
       {
-        action: 'Stock Out / Adjustment (Sidebar: Inventory -> Stock Out / Adjustment)',
+        action: 'Multi-Item Stock Out / Adjustment (Sidebar: Inventory -> Stock Out / Adjustment)',
         permission: 'Inventory -> Update',
         steps:
-          'Click "Stock Out / Adjustment" in the sidebar Inventory dropdown. Select Branch, Raw Material (filtered to Raw Materials currently available in that branch\'s stock), Quantity Deducted, Outflow Reason Type (Internal Consumption / Damage / Expired Raw Material / Inventory Adjustment), and Explanation / Reason.',
+          'Click "Stock Out / Adjustment" in the sidebar Inventory dropdown and select the Target Branch and shared Reference / Reason. Click "+ Add Item" to add multiple raw materials (newest lines prepend at the top), pick each Raw Material, specify Quantity Deducted and per-line Outflow Reason (Internal Consumption / Damage / Expired Raw Material / Inventory Adjustment), edit or remove lines as needed, and submit cleanly in a single atomic batch (Example: deduct 2 L spoiled Milk + 1 KG expired Butter together with shared OUT-* reference).',
       },
       {
         action: 'Raw Material Stock Health Rules: Healthy, Low Stock & Out of Stock',
@@ -889,10 +1115,16 @@ export const MODULE_GUIDE_SECTIONS: ModuleGuideSection[] = [
           'Sales charts default to collapsed ("Show Analytics") so POS Checkout and order tables appear immediately. Click "Show Analytics" to view Revenue Trend, Top Products, Payment Method split, and Branch Comparison, or filter orders by Search, Category, Date, Product, Branch, or Payment (default 5 rows per page).',
       },
       {
+        action: 'Import POS Sales (PEDSPOS CR V1.0.0 — Excel, CSV, PDF & JSON)',
+        permission: 'Sales -> Create (Quick-Add Unmapped Item requires Products -> Create)',
+        steps:
+          'Click "Import Excel / POS" in Sales & POS and upload .xlsx, .xls, .csv, .tsv, .pdf (including PEDSPOS "Sales Summary By Category" multi-band PDFs), or .json. Inside the Interactive Review Modal: (1) choose Target Branch, Invoice Grouping Mode (default: "1 Invoice per Category"), Default Payment Method, and Source/Customer Prefix; (2) inspect auto-matched Guansa Products, adjust Category/Qty/Unit Price inline, filter Unmapped or POS Import Override rows, or click "+ Add" on unmapped lines to register missing items directly in Product Catalog; (3) leave "Sync & remember mapped POS item names as Product Aliases" checked so future imports auto-match automatically; and (4) click "Confirm & Record N Invoice(s)". Existing Branch Product stock deducts down to 0 without touching Raw Materials, while 0-stock/insufficient items receive a clearly labeled "POS Import Override" badge across the Sales table, invoice modal, and print receipt.',
+      },
+      {
         action: 'Sticky Actions Column & Single Receipt vs. Print All Sales',
         permission: 'Sales -> View / Export',
         steps:
-          'The right-hand Actions column (View, Return, Receipt/Print, Edit, Delete) stays pinned and visible on all screen widths. Click View/Receipt on a row -> "Print Receipt" for a single invoice, or use "Print All Sales" / "Export Report" (PDF, Excel, CSV, Print) for the filtered dataset.',
+          'The right-hand Actions column (View, Return, Receipt/Print, Edit, Delete) stays pinned and visible on all screen widths. Click View/Receipt on a row -> "Print Receipt" for a single invoice (showing POS Import / Override notices when applicable), or use "Print All Sales" / "Export Report" (PDF, Excel, CSV, Print) for the filtered dataset.',
       },
     ],
   },
@@ -949,10 +1181,10 @@ export const MODULE_GUIDE_SECTIONS: ModuleGuideSection[] = [
           'High-Qty Pre-Expiry notifications cleanly state branch, material, quantity exceeding threshold, days remaining before expiry, and batch number. Internally, the system enforces your configured Repeat Interval Days (e.g., repeating every 2 day(s) until branch stock drops below the High-Qty Pre-Expiry Threshold or expires).',
       },
       {
-        action: 'Mark Individual or All Permitted Alerts Read',
-        permission: 'Alerts -> Update',
+        action: 'Mark All Read & Notification Bell Panel-Only "Clear" (Top-Right)',
+        permission: 'Alerts -> Update (or Notification Bell View)',
         steps:
-          'Click "Mark Read" on any visible alert or "Mark All Read" at the top right to acknowledge ONLY the alerts permitted for your role and branch scope.',
+          'Click the top-right Notification Bell once to open the alert popover (clicking outside, switching pages, or clicking the bell again closes it automatically across all roles). Click "Mark all read" to immediately mark all visible alerts as read across the bell, Alerts table, and database so unread badges clear right away. Click "Clear" beside "View all alerts" to clear items ONLY from the top-right notification panel for a clean inbox—permanent alerts remain safely preserved in the Alerts module.',
       },
     ],
   },

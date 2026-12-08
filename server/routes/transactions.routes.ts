@@ -10,6 +10,7 @@ import {
 import {
   confirmPurchaseReceipt,
   createPurchaseRecord,
+  processPosImportTransactions,
   processSaleReturn,
   processSaleTransaction,
   rejectPurchaseRecord,
@@ -509,56 +510,97 @@ transactionsRouter.put('/sales/:id', requireAuth, requirePermission('sales', 'up
 });
 
 transactionsRouter.post('/sales/import', requireAuth, requirePermission('sales', 'create'), (req: AuthedRequest, res) => {
-  const {rows, branchId} = req.body as {rows: Array<Record<string, any>>; branchId?: string};
+  const {
+    rows,
+    branchId,
+    paymentMethod,
+    customerName,
+    importSource,
+    reportDate,
+    groupingMode,
+    saveAliases,
+  } = req.body as {
+    rows: Array<Record<string, any>>;
+    branchId?: string;
+    paymentMethod?: 'CASH' | 'TELEBIRR' | 'BANK_TRANSFER' | 'CARD';
+    customerName?: string;
+    importSource?: string;
+    reportDate?: string;
+    groupingMode?: 'PER_CATEGORY' | 'SINGLE_INVOICE' | 'PER_ROW';
+    saveAliases?: boolean;
+  };
   if (!Array.isArray(rows) || rows.length === 0) {
     res.status(400).json({error: 'No sales rows found to import'});
     return;
   }
   const db = getDb();
-  const targetBranch = branchId || req.authUser!.branchId || 'branch-piassa';
+  const targetBranch =
+    branchId ||
+    req.authUser!.branchId ||
+    db.branches.find((b) => !b.deletedAt)?.id ||
+    'branch-piassa';
   if (!assertBranchAccess(req, res, targetBranch)) return;
-  let imported = 0;
 
-  for (const row of rows) {
-    const prod = db.products.find(
-      (p) =>
-        !p.deletedAt &&
-        (p.sku.toLowerCase() === String(row.sku || '').toLowerCase() ||
-          p.name.toLowerCase() === String(row.productName || '').toLowerCase())
-    );
-    if (!prod) continue;
-    const qty = Number(row.quantity || 1);
-    const price = Number(row.unitPrice || prod.sellingPrice);
-    try {
-      processSaleTransaction({
-        invoiceNumber: String(row.invoiceNumber || `POS-${Date.now().toString().slice(-5)}-${imported}`),
-        customerName: String(row.customerName || 'POS Import'),
-        branchId: targetBranch,
-        paymentMethod: (row.paymentMethod || 'CASH') as 'CASH' | 'TELEBIRR' | 'BANK_TRANSFER' | 'CARD',
-        items: [{productId: prod.id, quantity: qty, unitPrice: price}],
-        discountType: row.discountType === 'PERCENTAGE' ? 'PERCENTAGE' : 'FIXED',
-        discountValue: Number(row.discountValue ?? row.discount ?? 0),
-        manualOverride: true,
-        actorId: req.authUser!.id,
-        actorName: req.authUser!.fullName,
-      });
-      imported++;
-    } catch {
-      // skip invalid row
-    }
+  try {
+    const result = processPosImportTransactions({
+      rows: rows.map((r) => ({
+        productId: r.productId ? String(r.productId) : undefined,
+        sku: r.sku ? String(r.sku) : undefined,
+        productName: r.productName ? String(r.productName) : undefined,
+        externalItemName: r.externalItemName
+          ? String(r.externalItemName)
+          : r.description
+          ? String(r.description)
+          : undefined,
+        category: r.category ? String(r.category) : undefined,
+        quantity: Number(r.quantity || 0),
+        unitPrice: Number(r.unitPrice || 0),
+        totalBeforeTax:
+          r.totalBeforeTax !== undefined ? Number(r.totalBeforeTax) : undefined,
+        adds: r.adds !== undefined ? Number(r.adds) : undefined,
+        discount: r.discount !== undefined ? Number(r.discount) : undefined,
+        discountType: r.discountType === 'PERCENTAGE' ? 'PERCENTAGE' : 'FIXED',
+        discountValue:
+          r.discountValue !== undefined ? Number(r.discountValue) : undefined,
+        tax: r.tax !== undefined ? Number(r.tax) : undefined,
+        grandTotal: r.grandTotal !== undefined ? Number(r.grandTotal) : undefined,
+        customerName: r.customerName ? String(r.customerName) : undefined,
+        paymentMethod: r.paymentMethod,
+        invoiceNumber: r.invoiceNumber ? String(r.invoiceNumber) : undefined,
+        saveAlias: r.saveAlias !== undefined ? Boolean(r.saveAlias) : undefined,
+      })),
+      branchId: targetBranch,
+      paymentMethod,
+      customerName,
+      importSource,
+      reportDate,
+      groupingMode: groupingMode || 'PER_CATEGORY',
+      saveAliases,
+      actorId: req.authUser!.id,
+      actorName: req.authUser!.fullName,
+    });
+
+    const branchName =
+      db.branches.find((b) => b.id === targetBranch)?.name || targetBranch;
+    const totalImportedValue = result.sales.reduce((s, inv) => s + inv.totalAmount, 0);
+    addAuditLog({
+      eventName: 'POS Sales Imported',
+      description: `Imported ${result.importedInvoices} invoice(s) (${result.importedLines} item lines, ${Number(totalImportedValue.toFixed(2)).toLocaleString()} ETB) from "${importSource || 'PEDSPOS CR V1.0.0'}"${reportDate ? ` [${reportDate}]` : ''} into "${branchName}"${result.overrideLinesCount > 0 ? ` — Safe POS Import Override on ${result.overrideLinesCount} zero/low-stock line(s)` : ''}${result.aliasesAdded > 0 ? ` — ${result.aliasesAdded} POS product alias(es) synced` : ''}.`,
+      actorId: req.authUser!.id,
+      actorName: req.authUser!.fullName,
+      action: 'POS Sales Imported',
+      impactedEntity: `${result.importedInvoices} Invoices (${result.importedLines} Lines)`,
+      module: 'Sales',
+      ...parseClientMeta(req),
+    });
+
+    res.json({
+      imported: result.importedInvoices,
+      ...result,
+    });
+  } catch (err: any) {
+    res.status(400).json({error: err.message});
   }
-
-  addAuditLog({
-    eventName: 'POS Sales Imported',
-    description: `Imported ${imported} POS sales rows via Excel/CSV into branch "${db.branches.find((b) => b.id === targetBranch)?.name || targetBranch}".`,
-    actorId: req.authUser!.id,
-    actorName: req.authUser!.fullName,
-    action: 'POS Sales Imported',
-    impactedEntity: `${imported} Sales`,
-    module: 'Sales',
-    ...parseClientMeta(req),
-  });
-  res.json({imported});
 });
 
 transactionsRouter.delete('/sales/:id', requireAuth, requirePermission('sales', 'delete'), (req: AuthedRequest, res) => {

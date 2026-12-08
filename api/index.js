@@ -250,6 +250,7 @@ var POSTGRES_TABLES_DDL = `
     reorder_level NUMERIC(14, 4) NULL,
     track_expiry BOOLEAN NOT NULL DEFAULT FALSE,
     quantity NUMERIC(14, 4) NOT NULL DEFAULT 0,
+    received_quantity NUMERIC(14, 4) NOT NULL DEFAULT 0,
     unit_cost NUMERIC(14, 4) NOT NULL DEFAULT 0,
     batch_number TEXT NULL,
     expiry_date TEXT NULL
@@ -517,6 +518,7 @@ var POSTGRES_TABLES_DDL = `
   ALTER TABLE gm_purchase_items ADD COLUMN IF NOT EXISTS variant TEXT NULL;
   ALTER TABLE gm_purchase_items ADD COLUMN IF NOT EXISTS reorder_level NUMERIC(14, 4) NULL;
   ALTER TABLE gm_purchase_items ADD COLUMN IF NOT EXISTS track_expiry BOOLEAN NOT NULL DEFAULT FALSE;
+  ALTER TABLE gm_purchase_items ADD COLUMN IF NOT EXISTS received_quantity NUMERIC(14, 4) NOT NULL DEFAULT 0;
   ALTER TABLE gm_categories ADD COLUMN IF NOT EXISTS category_type TEXT NOT NULL DEFAULT 'PRODUCT';
   ALTER TABLE gm_purchases ADD COLUMN IF NOT EXISTS purchase_request_id TEXT NULL;
   ALTER TABLE gm_purchases ADD COLUMN IF NOT EXISTS purchase_request_code TEXT NULL;
@@ -535,6 +537,15 @@ var POSTGRES_TABLES_DDL = `
   ALTER TABLE gm_system_config ADD COLUMN IF NOT EXISTS sales JSONB NULL;
   ALTER TABLE gm_system_config ADD COLUMN IF NOT EXISTS purchases JSONB NULL;
   ALTER TABLE gm_system_config ADD COLUMN IF NOT EXISTS recipes JSONB NULL;
+  ALTER TABLE gm_products ADD COLUMN IF NOT EXISTS external_aliases JSONB NOT NULL DEFAULT '[]'::jsonb;
+  ALTER TABLE gm_sales ADD COLUMN IF NOT EXISTS import_source TEXT NULL;
+  ALTER TABLE gm_sales ADD COLUMN IF NOT EXISTS import_category TEXT NULL;
+  ALTER TABLE gm_sales ADD COLUMN IF NOT EXISTS import_report_date TEXT NULL;
+  ALTER TABLE gm_sales ADD COLUMN IF NOT EXISTS import_override_count INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE gm_sales ADD COLUMN IF NOT EXISTS import_notes TEXT NULL;
+  ALTER TABLE gm_sale_items ADD COLUMN IF NOT EXISTS external_item_name TEXT NULL;
+  ALTER TABLE gm_sale_items ADD COLUMN IF NOT EXISTS import_override BOOLEAN NOT NULL DEFAULT FALSE;
+  ALTER TABLE gm_sale_items ADD COLUMN IF NOT EXISTS import_override_qty NUMERIC(14, 4) NOT NULL DEFAULT 0;
   CREATE INDEX IF NOT EXISTS idx_gm_purchases_status ON gm_purchases (status);
   CREATE INDEX IF NOT EXISTS idx_gm_purchase_requests_status ON gm_purchase_requests (status);
   CREATE INDEX IF NOT EXISTS idx_gm_recipe_productions_created_at ON gm_recipe_productions (created_at DESC);
@@ -750,6 +761,7 @@ async function loadDatabaseFromPostgres(pool) {
     trackExpiry: Boolean(r.track_expiry),
     isFinishedGood: Boolean(r.is_finished_good),
     allowDirectSale: Boolean(r.allow_direct_sale),
+    externalAliases: Array.isArray(r.external_aliases) ? r.external_aliases : [],
     status: r.status,
     createdAt: toIso(r.created_at),
     updatedAt: toIso(r.updated_at),
@@ -822,6 +834,7 @@ async function loadDatabaseFromPostgres(pool) {
       reorderLevel: row.reorder_level !== null && row.reorder_level !== void 0 ? Number(row.reorder_level) : void 0,
       trackExpiry: Boolean(row.track_expiry),
       quantity: Number(row.quantity ?? 0),
+      receivedQuantity: row.received_quantity !== null && row.received_quantity !== void 0 ? Number(row.received_quantity) : void 0,
       unitCost: Number(row.unit_cost ?? 0),
       batchNumber: row.batch_number ?? void 0,
       expiryDate: row.expiry_date ?? null
@@ -866,6 +879,9 @@ async function loadDatabaseFromPostgres(pool) {
       returnedQty: Number(row.returned_qty ?? 0),
       unitPrice: Number(row.unit_price ?? 0),
       unitCost: Number(row.unit_cost ?? 0),
+      externalItemName: row.external_item_name ?? void 0,
+      importOverride: Boolean(row.import_override),
+      importOverrideQty: Number(row.import_override_qty ?? 0),
       recipeUsed: Boolean(row.recipe_used),
       recipeDeductions: row.recipe_deductions ?? void 0
     });
@@ -894,6 +910,11 @@ async function loadDatabaseFromPostgres(pool) {
       returnedAmount: Number(r.returned_amount ?? 0),
       returns: Array.isArray(r.returns_history) ? r.returns_history : [],
       manualOverride: Boolean(r.manual_override),
+      importSource: r.import_source ?? void 0,
+      importCategory: r.import_category ?? void 0,
+      importReportDate: r.import_report_date ?? void 0,
+      importOverrideCount: Number(r.import_override_count ?? 0) || void 0,
+      importNotes: r.import_notes ?? void 0,
       salesPersonId: r.sales_person_id ?? void 0,
       createdBy: r.created_by,
       createdAt: toIso(r.created_at),
@@ -1095,9 +1116,10 @@ async function loadDatabaseFromPostgres(pool) {
     theme: {
       mode: "light",
       primaryColor: "#2563EB",
-      backgroundColor: "#F8FAFC",
-      textColor: "#0F172A",
-      buttonColor: "#2563EB"
+      backgroundColor: "",
+      textColor: "",
+      buttonColor: "#2563EB",
+      headingColor: ""
     },
     notifications: {
       dashboardAlerts: true,
@@ -1425,9 +1447,9 @@ async function syncDatabaseToPostgres(pool, db, options) {
         INSERT INTO gm_products (
           id, name, sku, barcode, category_id, unit, variant, cost_price, selling_price,
           reorder_level, current_qty, branch_stocks, image_url, track_expiry, is_finished_good,
-          allow_direct_sale, status, created_at, updated_at, deleted_at
+          allow_direct_sale, external_aliases, status, created_at, updated_at, deleted_at
         )
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13,$14,$15,$16,$17,$18,$19,$20)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13,$14,$15,$16,$17::jsonb,$18,$19,$20,$21)
         ON CONFLICT (id) DO UPDATE SET
           name = EXCLUDED.name,
           sku = EXCLUDED.sku,
@@ -1444,6 +1466,7 @@ async function syncDatabaseToPostgres(pool, db, options) {
           track_expiry = EXCLUDED.track_expiry,
           is_finished_good = EXCLUDED.is_finished_good,
           allow_direct_sale = EXCLUDED.allow_direct_sale,
+          external_aliases = EXCLUDED.external_aliases,
           status = EXCLUDED.status,
           updated_at = EXCLUDED.updated_at,
           deleted_at = EXCLUDED.deleted_at;
@@ -1465,6 +1488,7 @@ async function syncDatabaseToPostgres(pool, db, options) {
           p.trackExpiry,
           p.isFinishedGood,
           Boolean(p.allowDirectSale),
+          JSON.stringify(p.externalAliases || []),
           p.status,
           p.createdAt,
           p.updatedAt,
@@ -1636,9 +1660,9 @@ async function syncDatabaseToPostgres(pool, db, options) {
           INSERT INTO gm_purchase_items (
             id, purchase_id, line_index, product_id, material_name, category_id, category_name,
             sku, barcode, unit, variant, reorder_level, track_expiry,
-            quantity, unit_cost, batch_number, expiry_date
+            quantity, received_quantity, unit_cost, batch_number, expiry_date
           )
-          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17);
+          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18);
           `,
           [
             `${pur.id}-item-${idx}`,
@@ -1655,6 +1679,7 @@ async function syncDatabaseToPostgres(pool, db, options) {
             item.reorderLevel ?? null,
             Boolean(item.trackExpiry),
             item.quantity,
+            item.receivedQuantity ?? 0,
             item.unitCost,
             item.batchNumber ?? null,
             item.expiryDate ?? null
@@ -1672,9 +1697,10 @@ async function syncDatabaseToPostgres(pool, db, options) {
           id, invoice_number, customer_name, branch_id, payment_method, subtotal,
           discount_type, discount_value, discount_amount, discount,
           tax, total_amount, total_cogs, returned_amount, returns_history,
-          manual_override, sales_person_id, created_by, created_at, deleted_at
+          manual_override, import_source, import_category, import_report_date, import_override_count, import_notes,
+          sales_person_id, created_by, created_at, deleted_at
         )
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15::jsonb,$16,$17,$18,$19,$20)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15::jsonb,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25)
         ON CONFLICT (id) DO UPDATE SET
           customer_name = EXCLUDED.customer_name,
           branch_id = EXCLUDED.branch_id,
@@ -1690,6 +1716,11 @@ async function syncDatabaseToPostgres(pool, db, options) {
           returned_amount = EXCLUDED.returned_amount,
           returns_history = EXCLUDED.returns_history,
           manual_override = EXCLUDED.manual_override,
+          import_source = EXCLUDED.import_source,
+          import_category = EXCLUDED.import_category,
+          import_report_date = EXCLUDED.import_report_date,
+          import_override_count = EXCLUDED.import_override_count,
+          import_notes = EXCLUDED.import_notes,
           sales_person_id = EXCLUDED.sales_person_id,
           deleted_at = EXCLUDED.deleted_at;
         `,
@@ -1710,6 +1741,11 @@ async function syncDatabaseToPostgres(pool, db, options) {
           s.returnedAmount ?? 0,
           JSON.stringify(s.returns || []),
           s.manualOverride,
+          s.importSource ?? null,
+          s.importCategory ?? null,
+          s.importReportDate ?? null,
+          s.importOverrideCount ?? 0,
+          s.importNotes ?? null,
           s.salesPersonId ?? null,
           s.createdBy,
           s.createdAt,
@@ -1721,8 +1757,11 @@ async function syncDatabaseToPostgres(pool, db, options) {
         const item = s.items[idx];
         await client.query(
           `
-          INSERT INTO gm_sale_items (id, sale_id, line_index, product_id, quantity, returned_qty, unit_price, unit_cost, recipe_used, recipe_deductions)
-          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb);
+          INSERT INTO gm_sale_items (
+            id, sale_id, line_index, product_id, quantity, returned_qty, unit_price, unit_cost,
+            external_item_name, import_override, import_override_qty, recipe_used, recipe_deductions
+          )
+          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::jsonb);
           `,
           [
             `${s.id}-item-${idx}`,
@@ -1733,6 +1772,9 @@ async function syncDatabaseToPostgres(pool, db, options) {
             item.returnedQty ?? 0,
             item.unitPrice,
             item.unitCost,
+            item.externalItemName ?? null,
+            Boolean(item.importOverride),
+            item.importOverrideQty ?? 0,
             Boolean(item.recipeUsed),
             item.recipeDeductions ? JSON.stringify(item.recipeDeductions) : null
           ]
@@ -3806,18 +3848,23 @@ function evaluateExpiryAndOverstockAlerts(now = /* @__PURE__ */ new Date()) {
     const branchName = db.branches.find((b) => b.id === batch.branchId && !b.deletedAt)?.name || batch.branchId;
     const daysLeft = Math.max(1, Math.ceil((expiryMs - nowMs) / 864e5));
     if (notif.nearExpiryAlerts !== false && daysLeft <= nearExpiryDays) {
-      const beforeLen = db.alerts.length;
-      pushAlert({
-        type: "NEAR_EXPIRY",
-        severity: daysLeft <= 3 ? "CRITICAL" : "WARNING",
-        title: `Near Expiry Batch (${branchName}): ${batch.batchNumber}`,
-        message: `${batch.quantity} ${product.unit} of ${product.name} at ${branchName} expires in ${daysLeft} day(s) (${new Date(batch.expiryDate).toLocaleDateString()}).`,
-        productId: product.id,
-        branchId: batch.branchId,
-        batchId: batch.id,
-        lastNotifiedAt: nowIso
-      });
-      if (db.alerts.length !== beforeLen) changed = true;
+      const existingNearExpiry = db.alerts.find(
+        (a) => a.type === "NEAR_EXPIRY" && a.productId === product.id && (a.branchId || "") === batch.branchId && (a.batchId || "") === batch.id
+      );
+      if (!existingNearExpiry) {
+        const beforeLen = db.alerts.length;
+        pushAlert({
+          type: "NEAR_EXPIRY",
+          severity: daysLeft <= 3 ? "CRITICAL" : "WARNING",
+          title: `Near Expiry Batch (${branchName}): ${batch.batchNumber}`,
+          message: `${batch.quantity} ${product.unit} of ${product.name} at ${branchName} expires in ${daysLeft} day(s) (${new Date(batch.expiryDate).toLocaleDateString()}).`,
+          productId: product.id,
+          branchId: batch.branchId,
+          batchId: batch.id,
+          lastNotifiedAt: nowIso
+        });
+        if (db.alerts.length !== beforeLen) changed = true;
+      }
     }
     const key = `${product.id}::${batch.branchId}`;
     const existingGroup = futureGroupMap.get(key);
@@ -4461,20 +4508,28 @@ function produceRecipeBatch(params) {
     );
     return [...actorOwn, ...branchOthers];
   };
+  let hasAnyAvailableGap = false;
   for (const ing of recipe.ingredients) {
     const ingProd = db.products.find((p) => p.id === ing.ingredientId && !p.deletedAt);
-    if (!ingProd) continue;
+    if (!ingProd) {
+      hasAnyAvailableGap = true;
+      continue;
+    }
     const needed = Number((ing.quantity * count).toFixed(4));
     const allocPool = getAllocPool(ingProd.id);
     const allocAvail = Number(
       allocPool.reduce((s, a) => s + a.remainingQty, 0).toFixed(4)
     );
-    if (!params.manualOverride && allocAvail + 1e-4 < needed) {
-      throw new Error(
-        `Insufficient Available Raw Material for ${ingProd.name}: needs ${needed} ${ingProd.unit}, Available Raw Material ${allocAvail} ${ingProd.unit}. Request stock via Raw Materials or enable Manual Override.`
-      );
+    if (allocPool.length === 0 || allocAvail <= 0 || allocAvail + 1e-4 < needed) {
+      hasAnyAvailableGap = true;
+      if (!params.manualOverride) {
+        throw new Error(
+          `Insufficient Available Raw Material for ${ingProd.name}: needs ${needed} ${ingProd.unit}, Available Raw Material ${allocAvail} ${ingProd.unit}. Request stock via Raw Materials or enable Manual Override.`
+        );
+      }
     }
   }
+  const effectiveManualOverride = Boolean(params.manualOverride) && hasAnyAvailableGap;
   const ref = `PRD-${Date.now().toString().slice(-6)}`;
   const nowIso = (/* @__PURE__ */ new Date()).toISOString();
   const producedUnits = Number((recipe.outputYieldQty * count).toFixed(3));
@@ -4499,7 +4554,7 @@ function produceRecipeBatch(params) {
         saleId: ref,
         invoiceNumber: ref,
         finishedProductId: finished.id,
-        finishedProductName: `${finished.name} (Prepared${params.manualOverride ? " \xB7 Manual Override" : ""})`,
+        finishedProductName: `${finished.name} (Prepared${effectiveManualOverride ? " \xB7 Manual Override" : ""})`,
         finishedQty: producedUnits,
         ingredientUsedQty: Number(take.toFixed(4)),
         createdAt: nowIso
@@ -4548,14 +4603,14 @@ function produceRecipeBatch(params) {
     branchId: targetBranch,
     delta: producedUnits,
     type: "PRODUCTION_IN",
-    reason: params.manualOverride ? `Prepared ${producedUnits} ${recipe.outputUnit} from recipe ${recipe.name} (Manual Override)` : `Prepared ${producedUnits} ${recipe.outputUnit} from recipe ${recipe.name}`,
+    reason: effectiveManualOverride ? `Prepared ${producedUnits} ${recipe.outputUnit} from recipe ${recipe.name} (Manual Override)` : `Prepared ${producedUnits} ${recipe.outputUnit} from recipe ${recipe.name}`,
     reference: ref,
     actorId: params.actorId,
     actorName: params.actorName
   });
   const emptyIngredientNames = emptyRawMaterials.map((e) => e.ingredientName);
   const emptyListText = emptyIngredientNames.join(", ");
-  const overrideWarning = params.manualOverride ? emptyListText ? `You prepared/produced ${finished.name} with empty Raw Material(s): ${emptyListText}` : `You prepared/produced ${finished.name} using Manual Override from empty Raw Materials` : void 0;
+  const overrideWarning = effectiveManualOverride ? emptyListText ? `You prepared/produced ${finished.name} with empty Raw Material(s): ${emptyListText}` : `You prepared/produced ${finished.name} using Manual Override from empty Raw Materials` : void 0;
   const productionRecord = {
     id: uid("prd"),
     productionCode: ref,
@@ -4567,7 +4622,7 @@ function produceRecipeBatch(params) {
     batchesProduced: Number(count.toFixed(4)),
     unitsProduced: producedUnits,
     outputUnit: recipe.outputUnit,
-    manualOverride: Boolean(params.manualOverride),
+    manualOverride: effectiveManualOverride,
     emptyRawMaterials,
     warningMessage: overrideWarning,
     actorId: params.actorId,
@@ -4576,7 +4631,7 @@ function produceRecipeBatch(params) {
   };
   if (!Array.isArray(db.recipeProductions)) db.recipeProductions = [];
   db.recipeProductions.unshift(productionRecord);
-  if (params.manualOverride && db.config?.notifications?.dashboardAlerts !== false) {
+  if (effectiveManualOverride && db.config?.notifications?.dashboardAlerts !== false) {
     const branchName = db.branches.find((b) => b.id === targetBranch && !b.deletedAt)?.name || targetBranch;
     const emptyDetailList = emptyRawMaterials.length > 0 ? ` (${emptyRawMaterials.map((e) => `${e.ingredientName}: avail ${e.availableQty}/${e.neededQty} ${e.unit}`).join(", ")})` : "";
     db.alerts.unshift({
@@ -5713,6 +5768,7 @@ function normalizeAndValidatePurchaseItem(item) {
     reorderLevel,
     trackExpiry: Boolean(item.trackExpiry ?? linkedProd?.trackExpiry ?? Boolean(item.expiryDate)),
     quantity: Number(qty.toFixed(4)),
+    receivedQuantity: item.receivedQuantity !== void 0 && item.receivedQuantity !== null && Number.isFinite(Number(item.receivedQuantity)) ? Math.max(0, Number(Number(item.receivedQuantity).toFixed(4))) : 0,
     unitCost: Number(cost.toFixed(2)),
     batchNumber: item.batchNumber ? String(item.batchNumber).trim() : void 0,
     expiryDate: item.expiryDate || null
@@ -5937,22 +5993,53 @@ function confirmPurchaseReceipt(params) {
   const pur = db.purchases.find((p) => p.id === params.purchaseId && !p.deletedAt);
   if (!pur) throw new Error("Purchase record not found");
   if (pur.status === "RECEIVED") {
-    throw new Error("This purchase receipt has already been confirmed into inventory");
+    throw new Error("This purchase receipt has already been fully received into inventory");
   }
   if (pur.status === "REJECTED" || pur.status === "DRAFT") {
     throw new Error(`Cannot confirm stock receipt from ${pur.status} status`);
   }
   const nowIso = (/* @__PURE__ */ new Date()).toISOString();
   const touchedIngredientIds = /* @__PURE__ */ new Set();
-  for (const item of pur.items) {
+  const hasExplicitSelection = Array.isArray(params.acceptedItems) && params.acceptedItems.length > 0;
+  let receivedLinesCount = 0;
+  for (let idx = 0; idx < pur.items.length; idx++) {
+    const item = pur.items[idx];
+    const orderedQty = Number(item.quantity || 0);
+    const prevReceived = Number(item.receivedQuantity ?? 0);
+    const remainingQty = Math.max(0, Number((orderedQty - prevReceived).toFixed(4)));
+    if (remainingQty <= 0) continue;
+    let acceptNow = 0;
+    if (!hasExplicitSelection) {
+      acceptNow = remainingQty;
+    } else {
+      const match = params.acceptedItems.find((c) => c.index === idx) || params.acceptedItems.find(
+        (c) => c.productId && item.productId && c.productId === item.productId || c.materialName && item.materialName && c.materialName.trim().toLowerCase() === item.materialName.trim().toLowerCase()
+      );
+      if (match && match.accepted !== false) {
+        const rawQty = match.receiveQty !== void 0 && match.receiveQty !== null ? Number(match.receiveQty) : remainingQty;
+        if (!Number.isFinite(rawQty) || rawQty < 0) {
+          throw new Error(
+            `Invalid accepted quantity for "${item.materialName || item.productId || "material"}"`
+          );
+        }
+        if (rawQty > remainingQty + 1e-4) {
+          throw new Error(
+            `Accepted quantity (${rawQty}) for "${item.materialName || item.productId || "material"}" exceeds remaining unreceived quantity (${remainingQty})`
+          );
+        }
+        acceptNow = Number(Math.min(remainingQty, rawQty).toFixed(4));
+      }
+    }
+    if (acceptNow <= 0) continue;
+    receivedLinesCount += 1;
     const product = resolveOrCreateProductForPurchaseItem(item, nowIso);
     touchedIngredientIds.add(product.id);
     adjustProductStock({
       product,
       branchId: pur.branchId,
-      delta: item.quantity,
+      delta: acceptNow,
       type: "PURCHASE_RECEIVE",
-      reason: `Verified & received purchase from ${pur.supplierName}`,
+      reason: acceptNow < orderedQty ? `Partially received (${acceptNow}/${orderedQty}) purchase from ${pur.supplierName}` : `Verified & received purchase from ${pur.supplierName}`,
       reference: pur.grnNumber,
       batchNumber: item.batchNumber,
       actorId: params.actorId,
@@ -5964,13 +6051,17 @@ function confirmPurchaseReceipt(params) {
         productId: product.id,
         branchId: pur.branchId,
         batchNumber: item.batchNumber || `BCH-${Date.now().toString().slice(-6)}`,
-        quantity: item.quantity,
+        quantity: acceptNow,
         unitCost: item.unitCost,
         receivedAt: nowIso,
         expiryDate: item.expiryDate || null,
         deletedAt: null
       });
     }
+    item.receivedQuantity = Number((prevReceived + acceptNow).toFixed(4));
+  }
+  if (receivedLinesCount === 0) {
+    throw new Error("Select at least one material line with a positive quantity to receive into stock");
   }
   syncRecipesUsingIngredients(touchedIngredientIds, nowIso);
   evaluateExpiryAndOverstockAlerts();
@@ -5979,7 +6070,10 @@ function confirmPurchaseReceipt(params) {
     pur.verifiedBy = params.actorName;
     pur.verifiedAt = nowIso;
   }
-  pur.status = "RECEIVED";
+  const allCompleted = pur.items.every(
+    (it) => Number(it.receivedQuantity ?? 0) + 1e-4 >= Number(it.quantity || 0)
+  );
+  pur.status = allCompleted ? "RECEIVED" : "PARTIALLY_RECEIVED";
   pur.confirmedById = params.actorId;
   pur.confirmedBy = params.actorName;
   pur.confirmedAt = nowIso;
@@ -6003,14 +6097,17 @@ function updatePurchaseReceipt(params) {
   let totalAmount = 0;
   const nowIso = (/* @__PURE__ */ new Date()).toISOString();
   const touchedIngredientIds = /* @__PURE__ */ new Set();
-  if (pur.status === "RECEIVED") {
+  if (pur.status === "RECEIVED" || pur.status === "PARTIALLY_RECEIVED") {
+    const wasFullyReceived = pur.status === "RECEIVED";
     for (const oldItem of pur.items) {
+      const prevRecQty = wasFullyReceived ? Number(oldItem.receivedQuantity ?? oldItem.quantity) : Number(oldItem.receivedQuantity ?? 0);
+      if (prevRecQty <= 0) continue;
       const product = db.products.find((p) => p.id === oldItem.productId && !p.deletedAt);
       if (!product) continue;
       adjustProductStock({
         product,
         branchId: pur.branchId,
-        delta: -oldItem.quantity,
+        delta: -prevRecQty,
         type: "ADJUSTMENT",
         reason: `Reversal for purchase edit (${pur.grnNumber})`,
         reference: pur.grnNumber,
@@ -6025,50 +6122,65 @@ function updatePurchaseReceipt(params) {
         if (existingBatch) {
           existingBatch.quantity = Math.max(
             0,
-            Number((existingBatch.quantity - oldItem.quantity).toFixed(4))
+            Number((existingBatch.quantity - prevRecQty).toFixed(4))
           );
         }
       }
     }
-    for (const item of normalizedItems) {
-      const product = resolveOrCreateProductForPurchaseItem(item, nowIso);
-      touchedIngredientIds.add(product.id);
-      totalAmount += item.quantity * item.unitCost;
-      adjustProductStock({
-        product,
-        branchId: params.branchId,
-        delta: item.quantity,
-        type: "PURCHASE_RECEIVE",
-        reason: `Edited purchase from ${params.supplierName} (${pur.grnNumber})`,
-        reference: pur.grnNumber,
-        batchNumber: item.batchNumber,
-        actorId: params.actorId,
-        actorName: params.actorName
-      });
-      if (item.batchNumber || item.expiryDate) {
-        const existingBatch = item.batchNumber ? db.batches.find(
-          (b) => !b.deletedAt && b.productId === product.id && b.branchId === params.branchId && b.batchNumber === item.batchNumber
-        ) : void 0;
-        if (existingBatch) {
-          existingBatch.quantity = Number((existingBatch.quantity + item.quantity).toFixed(4));
-          existingBatch.unitCost = item.unitCost;
-          if (item.expiryDate !== void 0) {
-            existingBatch.expiryDate = item.expiryDate || null;
+    if (wasFullyReceived) {
+      for (const item of normalizedItems) {
+        const product = resolveOrCreateProductForPurchaseItem(item, nowIso);
+        touchedIngredientIds.add(product.id);
+        totalAmount += item.quantity * item.unitCost;
+        item.receivedQuantity = item.quantity;
+        adjustProductStock({
+          product,
+          branchId: params.branchId,
+          delta: item.quantity,
+          type: "PURCHASE_RECEIVE",
+          reason: `Edited purchase from ${params.supplierName} (${pur.grnNumber})`,
+          reference: pur.grnNumber,
+          batchNumber: item.batchNumber,
+          actorId: params.actorId,
+          actorName: params.actorName
+        });
+        if (item.batchNumber || item.expiryDate) {
+          const existingBatch = item.batchNumber ? db.batches.find(
+            (b) => !b.deletedAt && b.productId === product.id && b.branchId === params.branchId && b.batchNumber === item.batchNumber
+          ) : void 0;
+          if (existingBatch) {
+            existingBatch.quantity = Number((existingBatch.quantity + item.quantity).toFixed(4));
+            existingBatch.unitCost = item.unitCost;
+            if (item.expiryDate !== void 0) {
+              existingBatch.expiryDate = item.expiryDate || null;
+            }
+          } else {
+            db.batches.unshift({
+              id: uid("batch"),
+              productId: product.id,
+              branchId: params.branchId,
+              batchNumber: item.batchNumber || `BCH-${Date.now().toString().slice(-6)}`,
+              quantity: item.quantity,
+              unitCost: item.unitCost,
+              receivedAt: nowIso,
+              expiryDate: item.expiryDate || null,
+              deletedAt: null
+            });
           }
-        } else {
-          db.batches.unshift({
-            id: uid("batch"),
-            productId: product.id,
-            branchId: params.branchId,
-            batchNumber: item.batchNumber || `BCH-${Date.now().toString().slice(-6)}`,
-            quantity: item.quantity,
-            unitCost: item.unitCost,
-            receivedAt: nowIso,
-            expiryDate: item.expiryDate || null,
-            deletedAt: null
-          });
         }
       }
+    } else {
+      for (const item of normalizedItems) {
+        totalAmount += Number(item.quantity) * Number(item.unitCost);
+        item.receivedQuantity = 0;
+      }
+      pur.status = "PENDING_VERIFICATION";
+      pur.verifiedBy = void 0;
+      pur.verifiedById = void 0;
+      pur.verifiedAt = void 0;
+      pur.confirmedBy = void 0;
+      pur.confirmedById = void 0;
+      pur.confirmedAt = void 0;
     }
     syncRecipesUsingIngredients(touchedIngredientIds, nowIso);
   } else {
@@ -6107,14 +6219,17 @@ function softDeletePurchaseRecord(params) {
   const db = getDb();
   const pur = db.purchases.find((p) => p.id === params.purchaseId && !p.deletedAt);
   if (!pur) throw new Error("Purchase record not found");
-  if (pur.status === "RECEIVED") {
+  if (pur.status === "RECEIVED" || pur.status === "PARTIALLY_RECEIVED") {
+    const wasFullyReceived = pur.status === "RECEIVED";
     for (const oldItem of pur.items) {
+      const prevRecQty = wasFullyReceived ? Number(oldItem.receivedQuantity ?? oldItem.quantity) : Number(oldItem.receivedQuantity ?? 0);
+      if (prevRecQty <= 0) continue;
       const product = db.products.find((p) => p.id === oldItem.productId && !p.deletedAt);
       if (!product) continue;
       adjustProductStock({
         product,
         branchId: pur.branchId,
-        delta: -oldItem.quantity,
+        delta: -prevRecQty,
         type: "ADJUSTMENT",
         reason: `Reversed stock from archived purchase (${pur.grnNumber})`,
         reference: pur.grnNumber,
@@ -6129,7 +6244,7 @@ function softDeletePurchaseRecord(params) {
         if (existingBatch) {
           existingBatch.quantity = Math.max(
             0,
-            Number((existingBatch.quantity - oldItem.quantity).toFixed(4))
+            Number((existingBatch.quantity - prevRecQty).toFixed(4))
           );
         }
       }
@@ -6175,11 +6290,12 @@ function reverseSaleDeductions(params) {
       }
     } else {
       const prod = db.products.find((p) => p.id === oldItem.productId && !p.deletedAt);
-      if (prod) {
+      const restoreQty = oldItem.importOverride ? Math.max(0, Number((oldItem.quantity - (oldItem.importOverrideQty || 0)).toFixed(4))) : oldItem.quantity;
+      if (prod && restoreQty > 0) {
         adjustProductStock({
           product: prod,
           branchId: sale.branchId,
-          delta: oldItem.quantity,
+          delta: restoreQty,
           type: "ADJUSTMENT",
           reason: `${params.reasonPrefix} ${sale.invoiceNumber}`,
           reference: sale.invoiceNumber,
@@ -6338,9 +6454,10 @@ function updateSaleTransaction(params) {
         }
       }
     } else {
+      const restoreQty = oldItem.importOverride ? Math.max(0, Number((oldItem.quantity - (oldItem.importOverrideQty || 0)).toFixed(4))) : oldItem.quantity;
       restoredWarehouseByProduct.set(
         oldItem.productId,
-        (restoredWarehouseByProduct.get(oldItem.productId) || 0) + oldItem.quantity
+        (restoredWarehouseByProduct.get(oldItem.productId) || 0) + restoreQty
       );
     }
   }
@@ -6598,6 +6715,219 @@ function processSaleReturn(params) {
   persist();
   return { sale, returnRecord };
 }
+function findProductForPosImportRow(products, row) {
+  if (row.productId) {
+    const byId = products.find((p) => p.id === row.productId && !p.deletedAt);
+    if (byId) return byId;
+  }
+  const skuClean = String(row.sku || "").trim().toLowerCase();
+  const extClean = String(row.externalItemName || row.productName || "").trim().toLowerCase();
+  if (skuClean) {
+    const bySkuOrBarcode = products.find(
+      (p) => !p.deletedAt && (p.sku.toLowerCase() === skuClean || p.barcode.toLowerCase() === skuClean)
+    );
+    if (bySkuOrBarcode) return bySkuOrBarcode;
+  }
+  if (extClean) {
+    const byAlias = products.find(
+      (p) => !p.deletedAt && Array.isArray(p.externalAliases) && p.externalAliases.some((a) => a.trim().toLowerCase() === extClean)
+    );
+    if (byAlias) return byAlias;
+    const byName = products.find(
+      (p) => !p.deletedAt && p.name.trim().toLowerCase() === extClean
+    );
+    if (byName) return byName;
+  }
+  return void 0;
+}
+function processPosImportTransactions(params) {
+  const db = getDb();
+  const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+  const importSource = String(params.importSource || "PEDSPOS CR V1.0.0").trim();
+  const groupingMode = params.groupingMode || "PER_CATEGORY";
+  const defaultPayment = params.paymentMethod || "CASH";
+  const saveAliases = params.saveAliases !== false;
+  const matchedEntries = [];
+  const skippedRows = [];
+  let aliasesAdded = 0;
+  for (const row of params.rows) {
+    const qty = Number(row.quantity);
+    if (!Number.isFinite(qty) || qty <= 0) {
+      skippedRows.push({
+        name: String(row.externalItemName || row.productName || row.sku || "Unknown"),
+        reason: "Quantity must be greater than 0"
+      });
+      continue;
+    }
+    const product = findProductForPosImportRow(db.products, row);
+    if (!product) {
+      skippedRows.push({
+        name: String(row.externalItemName || row.productName || row.sku || "Unknown"),
+        reason: "Unmapped product (not matched in Product Catalog)"
+      });
+      continue;
+    }
+    const externalName = String(row.externalItemName || row.productName || product.name).trim();
+    if (saveAliases && row.saveAlias !== false && externalName && externalName.toLowerCase() !== product.name.trim().toLowerCase()) {
+      const existingAliases = Array.isArray(product.externalAliases) ? product.externalAliases : [];
+      const alreadyHas = existingAliases.some(
+        (a) => a.trim().toLowerCase() === externalName.toLowerCase()
+      );
+      if (!alreadyHas) {
+        product.externalAliases = [...existingAliases, externalName];
+        product.updatedAt = nowIso;
+        aliasesAdded += 1;
+      }
+    }
+    const catName = String(row.category || "").trim() || db.categories.find((c) => c.id === product.categoryId)?.name || "POS Import";
+    matchedEntries.push({
+      row,
+      product,
+      categoryLabel: catName,
+      externalName
+    });
+  }
+  if (matchedEntries.length === 0) {
+    throw new Error(
+      skippedRows.length > 0 ? `No valid mapped rows to import (${skippedRows[0].name}: ${skippedRows[0].reason})` : "No valid POS rows to import"
+    );
+  }
+  const groups = /* @__PURE__ */ new Map();
+  for (let i = 0; i < matchedEntries.length; i++) {
+    const entry = matchedEntries[i];
+    const key = groupingMode === "SINGLE_INVOICE" ? "ALL_CATEGORIES" : groupingMode === "PER_ROW" ? `ROW_${i}` : entry.categoryLabel;
+    const list = groups.get(key) || [];
+    list.push(entry);
+    groups.set(key, list);
+  }
+  const createdSales = [];
+  let totalImportedLines = 0;
+  let totalOverrideLines = 0;
+  const dateStamp = nowIso.slice(2, 10).replace(/-/g, "");
+  let groupSeq = 0;
+  for (const [groupKey, entries] of groups.entries()) {
+    groupSeq += 1;
+    const categoryLabel = groupingMode === "SINGLE_INVOICE" ? Array.from(new Set(entries.map((e) => e.categoryLabel))).join(", ") : entries[0].categoryLabel;
+    const explicitInvoice = entries.length === 1 && entries[0].row.invoiceNumber ? String(entries[0].row.invoiceNumber).trim() : "";
+    const slug = categoryLabel.replace(/[^a-zA-Z0-9]+/g, "").slice(0, 6).toUpperCase() || "CAT";
+    const baseInvoice = explicitInvoice || `POS-${dateStamp}-${slug}-${Date.now().toString().slice(-4)}${groupSeq}`;
+    const invoiceNumber = db.sales.some((s) => s.invoiceNumber === baseInvoice) ? `${baseInvoice}-${Math.floor(10 + Math.random() * 89)}` : baseInvoice;
+    let groupSubtotal = 0;
+    let groupDiscount = 0;
+    let groupTax = 0;
+    let groupGrandTotal = 0;
+    let groupCogs = 0;
+    let groupOverrideCount = 0;
+    const processedItems = [];
+    for (const entry of entries) {
+      const { row, product, externalName } = entry;
+      const qty = Number(Number(row.quantity).toFixed(4));
+      const unitPrice = Number(
+        (row.unitPrice !== void 0 && Number.isFinite(Number(row.unitPrice)) ? Number(row.unitPrice) : product.sellingPrice || 0).toFixed(4)
+      );
+      const lineBeforeTax = row.totalBeforeTax !== void 0 && Number(row.totalBeforeTax) > 0 ? Number(row.totalBeforeTax) : Number((qty * unitPrice).toFixed(2));
+      const lineAdds = Number(row.adds || 0);
+      const lineSubtotalWithAdds = Number((lineBeforeTax + lineAdds).toFixed(2));
+      const lineDiscount = row.discount !== void 0 ? Number(row.discount) : row.discountType === "PERCENTAGE" && row.discountValue ? Number((lineSubtotalWithAdds * (Number(row.discountValue) / 100)).toFixed(2)) : Number(row.discountValue || 0);
+      const lineNet = Math.max(0, Number((lineSubtotalWithAdds - lineDiscount).toFixed(2)));
+      const lineTax = row.tax !== void 0 && Number.isFinite(Number(row.tax)) ? Number(Number(row.tax).toFixed(2)) : Number((lineNet * 0.15).toFixed(2));
+      const lineGrand = row.grandTotal !== void 0 && Number(row.grandTotal) > 0 ? Number(Number(row.grandTotal).toFixed(2)) : Number((lineNet + lineTax).toFixed(2));
+      const currentBranchStock = Math.max(
+        0,
+        Number((product.branchStocks?.[params.branchId] ?? 0).toFixed(4))
+      );
+      const deductQty = Number(Math.min(currentBranchStock, qty).toFixed(4));
+      const overrideQty = Number(Math.max(0, qty - deductQty).toFixed(4));
+      const isOverride = overrideQty > 1e-4;
+      if (deductQty > 0) {
+        adjustProductStock({
+          product,
+          branchId: params.branchId,
+          delta: -deductQty,
+          type: "SALE_OUT",
+          reason: isOverride ? `POS Import (${importSource} \xB7 ${categoryLabel}): deducted ${deductQty} ${product.unit} + Safe Import Override (${overrideQty} ${product.unit})` : `POS Import (${importSource} \xB7 ${categoryLabel})`,
+          reference: invoiceNumber,
+          actorId: params.actorId,
+          actorName: params.actorName
+        });
+      } else {
+        evaluateProductAlerts(product, params.branchId);
+      }
+      if (isOverride) {
+        groupOverrideCount += 1;
+        totalOverrideLines += 1;
+      }
+      const recipe = findActiveRecipeForBranch(product.id, params.branchId);
+      let computedUnitCost = 0;
+      if (recipe) {
+        for (const ing of recipe.ingredients) {
+          const ingProd = db.products.find((p) => p.id === ing.ingredientId && !p.deletedAt);
+          if (!ingProd) continue;
+          computedUnitCost += ing.quantity / recipe.outputYieldQty * ingProd.costPrice;
+        }
+      }
+      const unitCost = (recipe ? Number(computedUnitCost.toFixed(2)) : 0) || Number(product.costPrice || 0);
+      groupSubtotal += lineSubtotalWithAdds;
+      groupDiscount += lineDiscount;
+      groupTax += lineTax;
+      groupGrandTotal += lineGrand;
+      groupCogs += unitCost * qty;
+      totalImportedLines += 1;
+      processedItems.push({
+        productId: product.id,
+        quantity: qty,
+        unitPrice: Number(unitPrice.toFixed(2)),
+        unitCost,
+        externalItemName: externalName,
+        importOverride: isOverride,
+        importOverrideQty: overrideQty,
+        recipeUsed: false,
+        recipeDeductions: []
+      });
+    }
+    const baseCustomer = entries.length === 1 && entries[0].row.customerName || params.customerName || importSource;
+    const customerLabel = groupingMode === "PER_CATEGORY" ? `${baseCustomer} \u2014 ${categoryLabel}` : baseCustomer;
+    const sale = {
+      id: uid("sale"),
+      invoiceNumber,
+      customerName: customerLabel,
+      branchId: params.branchId,
+      paymentMethod: entries[0]?.row.paymentMethod || defaultPayment,
+      items: processedItems,
+      subtotal: Number(groupSubtotal.toFixed(2)),
+      discountType: "FIXED",
+      discountValue: Number(groupDiscount.toFixed(2)),
+      discountAmount: Number(groupDiscount.toFixed(2)),
+      discount: Number(groupDiscount.toFixed(2)),
+      tax: Number(groupTax.toFixed(2)),
+      totalAmount: Number(groupGrandTotal.toFixed(2)),
+      totalCogs: Number(groupCogs.toFixed(2)),
+      manualOverride: groupOverrideCount > 0,
+      importSource,
+      importCategory: categoryLabel,
+      importReportDate: params.reportDate || void 0,
+      importOverrideCount: groupOverrideCount,
+      importNotes: groupOverrideCount > 0 ? `Imported from ${importSource} (${categoryLabel}). Safe POS Import Override applied on ${groupOverrideCount} line(s) with 0/insufficient branch Product stock (Raw Materials untouched).` : `Imported from ${importSource} (${categoryLabel}). All quantities deducted from branch Product stock (Raw Materials untouched).`,
+      salesPersonId: params.actorId,
+      createdBy: params.actorName,
+      createdAt: nowIso,
+      deletedAt: null
+    };
+    db.sales.unshift(sale);
+    createdSales.push(sale);
+  }
+  evaluateExpiryAndOverstockAlerts();
+  persist();
+  return {
+    importedInvoices: createdSales.length,
+    importedLines: totalImportedLines,
+    skippedCount: skippedRows.length,
+    overrideLinesCount: totalOverrideLines,
+    aliasesAdded,
+    sales: createdSales,
+    skippedRows
+  };
+}
 
 // server/routes/shared.ts
 function sanitizeUser(user) {
@@ -6736,7 +7066,7 @@ systemRouter.get("/bootstrap", requireAuth, (req, res) => {
     users: hasFullDashboard || perms.modules.users.view || perms.modules.reports.view || canSeeAllAllocations ? activeUsers.filter(
       (u) => allBranchesAllowed || allowedSet.has(u.branchId) || u.branchAccessMode === "SELECTED" && Array.isArray(u.allowedBranchIds) && u.allowedBranchIds.some((id) => allowedSet.has(id))
     ).map(sanitizeUser) : [],
-    deviceSessions: perms.modules.settings.view ? db.deviceSessions.slice(0, 100) : [],
+    deviceSessions: hasFullDashboard || perms.modules.settings.view ? db.deviceSessions.slice(0, 100) : [],
     categories: db.categories.filter((c) => !c.deletedAt),
     products: db.products.filter((p) => !p.deletedAt),
     batches: db.batches.filter((b) => !b.deletedAt && (allBranchesAllowed || allowedSet.has(b.branchId))),
@@ -6753,7 +7083,7 @@ systemRouter.get("/bootstrap", requireAuth, (req, res) => {
     transfers: db.transfers.filter(
       (t) => !t.deletedAt && (allBranchesAllowed || allowedSet.has(t.fromBranchId) || allowedSet.has(t.toBranchId))
     ),
-    requisitions: hasFullDashboard || perms.modules.requisitions?.view ? canSeeAllAllocations ? allReqs : allReqs.filter((r) => r.requestedById === actor.id) : [],
+    requisitions: hasFullDashboard || perms.modules.requisitions?.view || perms.modules.inventory?.view || perms.modules.inventory?.update ? canSeeAllAllocations || perms.modules.inventory?.view ? allReqs : allReqs.filter((r) => r.requestedById === actor.id) : [],
     allocations: hasFullDashboard || perms.modules.requisitions?.view || perms.modules.sales?.create || perms.modules.recipes?.view || canSeeAllAllocations ? canSeeAllAllocations ? allAllocs : allAllocs.filter((a) => a.salesPersonId === actor.id) : [],
     purchaseRequests: hasFullDashboard || perms.modules.inventory?.view || perms.modules.purchases?.view || perms.modules.alerts?.view ? (db.purchaseRequests || []).filter(
       (pr) => !pr.deletedAt && (allBranchesAllowed || allowedSet.has(pr.branchId))
@@ -6763,7 +7093,7 @@ systemRouter.get("/bootstrap", requireAuth, (req, res) => {
       (l) => isAuditLogInBranchScope(l, allBranches, usersById, allowedSet)
     )).slice(0, 500) : [],
     alerts: db.alerts.filter(
-      (a) => isAlertVisibleForPermissions(a.type, perms) && (allBranchesAllowed || isAlertInBranchScope(a, allBranches, productsById, activeUsers, allowedSet))
+      (a) => (hasFullDashboard || isAlertVisibleForPermissions(a.type, perms)) && (allBranchesAllowed || isAlertInBranchScope(a, allBranches, productsById, activeUsers, allowedSet))
     ).slice(0, 100),
     config: db.config
   });
@@ -6882,19 +7212,22 @@ systemRouter.post("/sync", requireAuth, (req, res) => {
           if (!hasBranchAccess(req, targetBranch)) {
             throw new Error("Branch access denied for queued stock adjustment");
           }
-          const prod = db.products.find((x) => x.id === p.productId && !x.deletedAt);
-          if (prod) {
-            adjustProductStock({
-              product: prod,
-              branchId: targetBranch,
-              delta: m.type === "STOCK_RECEIVE" ? Math.abs(Number(p.quantity)) : -Math.abs(Number(p.quantity)),
-              type: p.movementType || (m.type === "STOCK_RECEIVE" ? "GRN_RECEIVE" : "ADJUSTMENT"),
-              reason: p.reason || "Offline synchronized stock update",
-              reference: p.reference || `SYNC-${m.id}`,
-              batchNumber: p.batchNumber,
-              actorId: actor.id,
-              actorName: `${actor.fullName} (Offline Sync)`
-            });
+          const syncLines = Array.isArray(p.items) && p.items.length > 0 ? p.items : [{ productId: p.productId, quantity: p.quantity }];
+          for (const line of syncLines) {
+            const prod = db.products.find((x) => x.id === line.productId && !x.deletedAt);
+            if (prod) {
+              adjustProductStock({
+                product: prod,
+                branchId: targetBranch,
+                delta: m.type === "STOCK_RECEIVE" ? Math.abs(Number(line.quantity)) : -Math.abs(Number(line.quantity)),
+                type: p.movementType || (m.type === "STOCK_RECEIVE" ? "GRN_RECEIVE" : "ADJUSTMENT"),
+                reason: p.reason || "Offline synchronized stock update",
+                reference: p.reference || `SYNC-${m.id}`,
+                batchNumber: p.batchNumber,
+                actorId: actor.id,
+                actorName: `${actor.fullName} (Offline Sync)`
+              });
+            }
           }
           break;
         }
@@ -7193,7 +7526,10 @@ adminRouter.patch("/alerts/:id/read", requireAuth, (req, res) => {
   const alert = db.alerts.find((a) => a.id === req.params.id);
   if (alert) {
     const perms = req.authPermissions;
-    if (!isAlertVisibleForPermissions(alert.type, perms)) {
+    const hasFullDashboard = Boolean(
+      perms?.modules?.dashboard?.view && perms?.modules?.dashboard?.create && perms?.modules?.dashboard?.update && perms?.modules?.dashboard?.delete && perms?.modules?.dashboard?.export
+    );
+    if (!hasFullDashboard && !isAlertVisibleForPermissions(alert.type, perms)) {
       res.status(403).json({ error: "Permission denied for this alert type" });
       return;
     }
@@ -7227,6 +7563,9 @@ adminRouter.patch("/alerts/:id/read", requireAuth, (req, res) => {
 adminRouter.post("/alerts/read-all", requireAuth, (req, res) => {
   const db = getDb();
   const perms = req.authPermissions;
+  const hasFullDashboard = Boolean(
+    perms?.modules?.dashboard?.view && perms?.modules?.dashboard?.create && perms?.modules?.dashboard?.update && perms?.modules?.dashboard?.delete && perms?.modules?.dashboard?.export
+  );
   const actor = req.authUser;
   const allBranchesAllowed = hasAllBranchAccess(actor, db);
   const allowedSet = new Set(getUserAllowedBranchIds(actor, db));
@@ -7234,7 +7573,7 @@ adminRouter.post("/alerts/read-all", requireAuth, (req, res) => {
   const productsById = new Map(db.products.filter((p) => !p.deletedAt).map((p) => [p.id, p]));
   const activeUsers = db.users.filter((u) => !u.deletedAt);
   const visibleUnread = db.alerts.filter(
-    (a) => !a.isRead && isAlertVisibleForPermissions(a.type, perms) && (allBranchesAllowed || isAlertInBranchScope(a, allBranches, productsById, activeUsers, allowedSet))
+    (a) => !a.isRead && (hasFullDashboard || isAlertVisibleForPermissions(a.type, perms)) && (allBranchesAllowed || isAlertInBranchScope(a, allBranches, productsById, activeUsers, allowedSet))
   );
   visibleUnread.forEach((a) => {
     a.isRead = true;
@@ -7250,7 +7589,7 @@ adminRouter.post("/alerts/read-all", requireAuth, (req, res) => {
     ...parseClientMeta(req)
   });
   persist();
-  res.json({ success: true });
+  res.json({ success: true, markedCount: visibleUnread.length });
 });
 adminRouter.post("/audit-logs/prune", requireAuth, requirePermission("auditLogs", "delete"), (req, res) => {
   const db = getDb();
@@ -8205,6 +8544,7 @@ catalogRouter.post("/products", requireAuth, requirePermission("products", "crea
     trackExpiry: Boolean(body.trackExpiry),
     isFinishedGood: body.isFinishedGood !== void 0 ? Boolean(body.isFinishedGood) : true,
     allowDirectSale: body.allowDirectSale !== void 0 ? Boolean(body.allowDirectSale) : true,
+    externalAliases: Array.isArray(body.externalAliases) ? body.externalAliases.map((s) => String(s).trim()).filter(Boolean) : [],
     status: "ACTIVE",
     createdAt: (/* @__PURE__ */ new Date()).toISOString(),
     updatedAt: (/* @__PURE__ */ new Date()).toISOString(),
@@ -8415,6 +8755,17 @@ catalogRouter.put("/products/:id", requireAuth, requirePermission("products", "u
     changes.push(`Direct POS Sale: ${product.allowDirectSale ? "Yes" : "No"} \u2192 ${Boolean(body.allowDirectSale) ? "Yes" : "No"}`);
     product.allowDirectSale = Boolean(body.allowDirectSale);
   }
+  if (Array.isArray(body.externalAliases)) {
+    const cleanAliases = Array.from(
+      new Set(body.externalAliases.map((s) => String(s).trim()).filter(Boolean))
+    );
+    const prevAliases = (product.externalAliases || []).join(", ");
+    const nextAliases = cleanAliases.join(", ");
+    if (prevAliases !== nextAliases) {
+      changes.push(`POS Aliases: [${prevAliases || "\u2014"}] \u2192 [${nextAliases || "\u2014"}]`);
+      product.externalAliases = cleanAliases;
+    }
+  }
   if (body.status && body.status !== product.status) {
     changes.push(`Status: ${product.status} \u2192 ${body.status}`);
     product.status = body.status;
@@ -8522,58 +8873,100 @@ inventoryRouter.post("/inventory/receive", requireAuth, requirePermission("inven
   res.json({ product });
 });
 inventoryRouter.post("/inventory/out", requireAuth, requirePermission("inventory", "update"), (req, res) => {
-  const { productId, branchId, quantity, outType, reason, reference } = req.body;
-  if (!productId || !branchId || !quantity || Number(quantity) <= 0) {
-    res.status(400).json({ error: "Raw material, branch, and positive quantity are required" });
+  const { productId, branchId, quantity, outType, reason, reference, items } = req.body;
+  if (!branchId) {
+    res.status(400).json({ error: "Branch is required" });
     return;
   }
   if (!assertBranchAccess(req, res, String(branchId))) return;
+  const rawItems = Array.isArray(items) && items.length > 0 ? items : [{ productId, quantity, outType, reason }];
+  if (rawItems.length === 0) {
+    res.status(400).json({ error: "At least one raw material line item is required" });
+    return;
+  }
   const db = getDb();
-  const product = db.products.find((p) => p.id === productId && !p.deletedAt);
-  if (!product) {
-    res.status(404).json({ error: "Raw material not found" });
-    return;
+  const baseOutType = outType || "INTERNAL_CONSUMPTION";
+  const baseReason = String(reason || "").trim();
+  const cumulativeByProduct = /* @__PURE__ */ new Map();
+  const resolvedLines = [];
+  for (let idx = 0; idx < rawItems.length; idx += 1) {
+    const line = rawItems[idx];
+    const pid = line?.productId ? String(line.productId) : "";
+    const qty = Number(line?.quantity);
+    if (!pid || !Number.isFinite(qty) || qty <= 0) {
+      res.status(400).json({
+        error: `Line #${idx + 1}: Raw material and positive quantity are required`
+      });
+      return;
+    }
+    const product = db.products.find((p) => p.id === pid && !p.deletedAt);
+    if (!product) {
+      res.status(404).json({ error: `Line #${idx + 1}: Raw material not found` });
+      return;
+    }
+    if (product.isFinishedGood) {
+      res.status(400).json({
+        error: `Line #${idx + 1}: Only raw materials can be adjusted in Inventory. Manage finished products in Products or Recipes.`
+      });
+      return;
+    }
+    const movType = line?.outType || baseOutType || "INTERNAL_CONSUMPTION";
+    const prevAccum = cumulativeByProduct.get(product.id) ?? 0;
+    const nextAccum = Number((prevAccum + qty).toFixed(4));
+    const available = product.branchStocks[branchId] ?? 0;
+    if (available < nextAccum && movType !== "ADJUSTMENT") {
+      res.status(400).json({
+        error: `Line #${idx + 1}: Insufficient "${product.name}" stock at selected branch (available: ${available} ${product.unit}, requested total: ${nextAccum} ${product.unit})`
+      });
+      return;
+    }
+    cumulativeByProduct.set(product.id, nextAccum);
+    const lineReason = String(line?.reason || baseReason || "").trim() || `Stock issued (${movType})`;
+    resolvedLines.push({
+      product,
+      qty: Number(qty.toFixed(4)),
+      movType,
+      lineReason
+    });
   }
-  if (product.isFinishedGood) {
-    res.status(400).json({ error: "Only raw materials can be adjusted in Inventory. Manage finished products in Products or Recipes." });
-    return;
+  const ref = String(reference || "").trim() || `OUT-${Date.now().toString().slice(-6)}`;
+  for (const line of resolvedLines) {
+    adjustProductStock({
+      product: line.product,
+      branchId: String(branchId),
+      delta: -line.qty,
+      type: line.movType,
+      reason: line.lineReason,
+      reference: ref,
+      actorId: req.authUser.id,
+      actorName: req.authUser.fullName
+    });
   }
-  const qty = Number(quantity);
-  const available = product.branchStocks[branchId] ?? 0;
-  if (available < qty && outType !== "ADJUSTMENT") {
-    res.status(400).json({ error: `Insufficient stock at selected branch (available: ${available} ${product.unit})` });
-    return;
-  }
-  const ref = reference || `OUT-${Date.now().toString().slice(-6)}`;
-  const movType = outType || "INTERNAL_CONSUMPTION";
-  adjustProductStock({
-    product,
-    branchId,
-    delta: -qty,
-    type: movType,
-    reason: reason || `Stock issued (${movType})`,
-    reference: ref,
-    actorId: req.authUser.id,
-    actorName: req.authUser.fullName
-  });
   const branchName = db.branches.find((b) => b.id === branchId)?.name || branchId;
+  const itemsSummary = resolvedLines.map((l) => `${l.qty} ${l.product.unit} "${l.product.name}"`).join(", ");
   addAuditLog({
     eventName: "Stock Issued",
-    description: `Issued ${qty} ${product.unit} of "${product.name}" from "${branchName}" (${movType} \xB7 Ref: ${ref}${reason ? ` \xB7 ${reason}` : ""}).`,
+    description: `Issued ${itemsSummary} from "${branchName}" (${baseOutType} \xB7 Ref: ${ref}${baseReason ? ` \xB7 ${baseReason}` : ""}).`,
     actorId: req.authUser.id,
     actorName: req.authUser.fullName,
     action: "Stock Issued / Adjusted",
-    impactedEntity: product.name,
+    impactedEntity: resolvedLines.length === 1 ? resolvedLines[0].product.name : `${resolvedLines.length} Raw Materials (${ref})`,
     module: "Inventory",
     ...parseClientMeta(req)
   });
   persist();
-  res.json({ product });
+  const affectedProducts = Array.from(new Set(resolvedLines.map((l) => l.product)));
+  res.json({
+    product: affectedProducts[0],
+    products: affectedProducts,
+    reference: ref,
+    count: resolvedLines.length
+  });
 });
 inventoryRouter.post("/inventory/transfer", requireAuth, requirePermission("inventory", "update"), (req, res) => {
-  const { fromBranchId, toBranchId, productId, quantity, notes } = req.body;
-  if (!fromBranchId || !toBranchId || !productId || !quantity || Number(quantity) <= 0) {
-    res.status(400).json({ error: "Source branch, target branch, raw material, and quantity required" });
+  const { fromBranchId, toBranchId, productId, quantity, notes, items } = req.body;
+  if (!fromBranchId || !toBranchId) {
+    res.status(400).json({ error: "Source branch and target branch are required" });
     return;
   }
   if (fromBranchId === toBranchId) {
@@ -8583,71 +8976,112 @@ inventoryRouter.post("/inventory/transfer", requireAuth, requirePermission("inve
   if (!assertBranchAccess(req, res, String(fromBranchId)) || !assertBranchAccess(req, res, String(toBranchId))) {
     return;
   }
+  const rawItems = Array.isArray(items) && items.length > 0 ? items : [{ productId, quantity }];
+  if (rawItems.length === 0) {
+    res.status(400).json({ error: "At least one raw material line item is required" });
+    return;
+  }
   const db = getDb();
-  const product = db.products.find((p) => p.id === productId && !p.deletedAt);
-  if (!product) {
-    res.status(404).json({ error: "Raw material not found" });
-    return;
-  }
-  if (product.isFinishedGood) {
-    res.status(400).json({ error: "Only raw materials currently available in stock can be transferred between stores." });
-    return;
-  }
-  const qty = Number(quantity);
-  const avail = product.branchStocks[fromBranchId] ?? 0;
-  if (avail < qty) {
-    res.status(400).json({ error: `Insufficient stock in source branch (available: ${avail} ${product.unit})` });
-    return;
+  const cumulativeByProduct = /* @__PURE__ */ new Map();
+  const resolvedLines = [];
+  for (let idx = 0; idx < rawItems.length; idx += 1) {
+    const line = rawItems[idx];
+    const pid = line?.productId ? String(line.productId) : "";
+    const qty = Number(line?.quantity);
+    if (!pid || !Number.isFinite(qty) || qty <= 0) {
+      res.status(400).json({
+        error: `Line #${idx + 1}: Raw material and positive quantity are required`
+      });
+      return;
+    }
+    const product = db.products.find((p) => p.id === pid && !p.deletedAt);
+    if (!product) {
+      res.status(404).json({ error: `Line #${idx + 1}: Raw material not found` });
+      return;
+    }
+    if (product.isFinishedGood) {
+      res.status(400).json({
+        error: `Line #${idx + 1}: Only raw materials currently available in stock can be transferred between stores.`
+      });
+      return;
+    }
+    const prevAccum = cumulativeByProduct.get(product.id) ?? 0;
+    const nextAccum = Number((prevAccum + qty).toFixed(4));
+    const avail = product.branchStocks[fromBranchId] ?? 0;
+    if (avail < nextAccum) {
+      res.status(400).json({
+        error: `Line #${idx + 1}: Insufficient "${product.name}" stock in source branch (available: ${avail} ${product.unit}, requested total: ${nextAccum} ${product.unit})`
+      });
+      return;
+    }
+    cumulativeByProduct.set(product.id, nextAccum);
+    resolvedLines.push({
+      product,
+      qty: Number(qty.toFixed(4))
+    });
   }
   const code = `TRF-${Date.now().toString().slice(-6)}`;
-  adjustProductStock({
-    product,
-    branchId: fromBranchId,
-    delta: -qty,
-    type: "TRANSFER_OUT",
-    reason: notes || `Transfer to ${toBranchId}`,
-    reference: code,
-    actorId: req.authUser.id,
-    actorName: req.authUser.fullName
-  });
-  adjustProductStock({
-    product,
-    branchId: toBranchId,
-    delta: qty,
-    type: "TRANSFER_IN",
-    reason: notes || `Transfer from ${fromBranchId}`,
-    reference: code,
-    actorId: req.authUser.id,
-    actorName: req.authUser.fullName
-  });
-  const transfer = {
-    id: uid("trf"),
-    transferCode: code,
-    fromBranchId,
-    toBranchId,
-    productId,
-    quantity: qty,
-    notes: String(notes || ""),
-    status: "COMPLETED",
-    createdBy: req.authUser.fullName,
-    createdAt: (/* @__PURE__ */ new Date()).toISOString(),
-    deletedAt: null
-  };
-  db.transfers.unshift(transfer);
+  const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+  const createdTransfers = [];
+  for (const line of resolvedLines) {
+    adjustProductStock({
+      product: line.product,
+      branchId: String(fromBranchId),
+      delta: -line.qty,
+      type: "TRANSFER_OUT",
+      reason: notes || `Transfer to ${toBranchId}`,
+      reference: code,
+      actorId: req.authUser.id,
+      actorName: req.authUser.fullName
+    });
+    adjustProductStock({
+      product: line.product,
+      branchId: String(toBranchId),
+      delta: line.qty,
+      type: "TRANSFER_IN",
+      reason: notes || `Transfer from ${fromBranchId}`,
+      reference: code,
+      actorId: req.authUser.id,
+      actorName: req.authUser.fullName
+    });
+    const transfer = {
+      id: uid("trf"),
+      transferCode: code,
+      fromBranchId: String(fromBranchId),
+      toBranchId: String(toBranchId),
+      productId: line.product.id,
+      quantity: line.qty,
+      notes: String(notes || ""),
+      status: "COMPLETED",
+      createdBy: req.authUser.fullName,
+      createdAt: nowIso,
+      deletedAt: null
+    };
+    db.transfers.unshift(transfer);
+    createdTransfers.push(transfer);
+  }
   const fromName = db.branches.find((b) => b.id === fromBranchId)?.name || fromBranchId;
   const toName = db.branches.find((b) => b.id === toBranchId)?.name || toBranchId;
+  const itemsSummary = resolvedLines.map((l) => `${l.qty} ${l.product.unit} "${l.product.name}"`).join(", ");
   addAuditLog({
     eventName: "Stock Transfer Completed",
-    description: `Transferred ${qty} ${product.unit} of "${product.name}" from "${fromName}" \u2192 "${toName}" (${code}).`,
+    description: `Transferred ${itemsSummary} from "${fromName}" \u2192 "${toName}" (${code}).`,
     actorId: req.authUser.id,
     actorName: req.authUser.fullName,
     action: "Branch Stock Transfer",
-    impactedEntity: product.name,
+    impactedEntity: resolvedLines.length === 1 ? resolvedLines[0].product.name : `${resolvedLines.length} Raw Materials (${code})`,
     module: "Inventory",
     ...parseClientMeta(req)
   });
   persist();
-  res.status(201).json({ transfer, product });
+  const affectedProducts = Array.from(new Set(resolvedLines.map((l) => l.product)));
+  res.status(201).json({
+    transfer: createdTransfers[0],
+    transfers: createdTransfers,
+    transferCode: code,
+    product: affectedProducts[0],
+    products: affectedProducts
+  });
 });
 inventoryRouter.get("/purchase-requests", requireAuth, (req, res) => {
   const perms = req.authPermissions;
@@ -9337,14 +9771,22 @@ recipesRouter.delete("/recipes/:id", requireAuth, requirePermission("recipes", "
 // server/routes/requisitions.routes.ts
 import { Router as Router7 } from "express";
 var requisitionsRouter = Router7();
-requisitionsRouter.get("/requisitions", requireAuth, requirePermission("requisitions", "view"), (req, res) => {
+requisitionsRouter.get("/requisitions", requireAuth, (req, res) => {
   const db = getDb();
   const perms = req.authPermissions;
+  const hasRequisitionAccess = Boolean(
+    perms.modules.requisitions?.view || perms.modules.inventory?.view || perms.modules.inventory?.update
+  );
+  if (!hasRequisitionAccess) {
+    res.status(403).json({ error: "Permission denied: Inventory or Requisitions view required" });
+    return;
+  }
   const allBranchesAllowed = hasAllBranchAccess(req.authUser, db);
   const allowedSet = new Set(getUserAllowedBranchIds(req.authUser, db));
   const canSeeAll = Boolean(
     perms.special?.viewAllStockAllocations || perms.modules.requisitions?.update || perms.modules.inventory?.update || perms.modules.reports?.view
   );
+  const canSeeAllReqs = Boolean(canSeeAll || perms.modules.inventory?.view);
   const reqs = (db.requisitions || []).filter(
     (r) => !r.deletedAt && (allBranchesAllowed || allowedSet.has(r.branchId))
   );
@@ -9360,7 +9802,7 @@ requisitionsRouter.get("/requisitions", requireAuth, requirePermission("requisit
     );
   });
   res.json({
-    requisitions: canSeeAll ? reqs : reqs.filter((r) => r.requestedById === req.authUser.id),
+    requisitions: canSeeAllReqs ? reqs : reqs.filter((r) => r.requestedById === req.authUser.id),
     allocations: canSeeAll ? allocs : allocs.filter((a) => a.salesPersonId === req.authUser.id)
   });
 });
@@ -9455,7 +9897,14 @@ requisitionsRouter.post("/requisitions", requireAuth, requirePermission("requisi
     res.status(400).json({ error: err.message });
   }
 });
-requisitionsRouter.put("/requisitions/:id/review", requireAuth, requirePermission("requisitions", "update"), (req, res) => {
+requisitionsRouter.put("/requisitions/:id/review", requireAuth, (req, res) => {
+  const perms = req.authPermissions;
+  if (!perms.modules.inventory?.update && !perms.modules.requisitions?.update) {
+    res.status(403).json({
+      error: "Permission denied: Inventory Update or Requisition Update required"
+    });
+    return;
+  }
   const { decision, approvedQty, reviewNotes } = req.body;
   if (decision !== "APPROVED" && decision !== "REJECTED") {
     res.status(400).json({ error: "Decision must be APPROVED or REJECTED" });
@@ -10346,19 +10795,28 @@ transactionsRouter.put("/purchases/:id/confirm-receipt", requireAuth, requirePer
   if (!assertBranchAccess(req, res, existing.branchId)) return;
   try {
     const prevStatus = existing.status;
+    const prevReceivedByIdx = existing.items.map((it) => Number(it.receivedQuantity ?? 0));
+    const acceptedItems = Array.isArray(req.body?.acceptedItems) ? req.body.acceptedItems : void 0;
     const purchase = confirmPurchaseReceipt({
       purchaseId: req.params.id,
+      acceptedItems,
       actorId: req.authUser.id,
       actorName: req.authUser.fullName
     });
     const branchName = db.branches.find((b) => b.id === purchase.branchId)?.name || purchase.branchId;
-    const receivedSummary = purchase.items.map((it) => `${it.materialName || it.productId} (+${it.quantity} ${it.unit || ""})`).join(", ");
+    const receivedSummary = purchase.items.map((it, idx) => {
+      const delta = Number(
+        (Number(it.receivedQuantity ?? it.quantity) - (prevReceivedByIdx[idx] ?? 0)).toFixed(4)
+      );
+      return delta > 0 ? `${it.materialName || it.productId} (+${delta}/${it.quantity} ${it.unit || ""})` : null;
+    }).filter(Boolean).join(", ");
+    const eventLabel = purchase.status === "PARTIALLY_RECEIVED" ? "Partial Stock Receipt Confirmed" : "Stock Receipt Confirmed";
     addAuditLog({
-      eventName: "Stock Receipt Confirmed",
-      description: `Confirmed stock receipt for ${purchase.grnNumber} (${prevStatus} \u2192 RECEIVED) into "${branchName}" (${receivedSummary}; Total: ${purchase.totalAmount.toLocaleString()} ETB). Raw material catalog, branch stock levels, batches & linked recipe costs updated.`,
+      eventName: eventLabel,
+      description: `Confirmed ${purchase.status === "PARTIALLY_RECEIVED" ? "partial " : ""}stock receipt for ${purchase.grnNumber} (${prevStatus} \u2192 ${purchase.status}) into "${branchName}" (${receivedSummary}; GRN Total: ${purchase.totalAmount.toLocaleString()} ETB). Raw material catalog, branch stock levels, batches & linked recipe costs updated.`,
       actorId: req.authUser.id,
       actorName: req.authUser.fullName,
-      action: "Stock Receipt Confirmed",
+      action: eventLabel,
       impactedEntity: purchase.grnNumber,
       module: "Inventory",
       ...parseClientMeta(req)
@@ -10545,50 +11003,74 @@ transactionsRouter.put("/sales/:id", requireAuth, requirePermission("sales", "up
   }
 });
 transactionsRouter.post("/sales/import", requireAuth, requirePermission("sales", "create"), (req, res) => {
-  const { rows, branchId } = req.body;
+  const {
+    rows,
+    branchId,
+    paymentMethod,
+    customerName,
+    importSource,
+    reportDate,
+    groupingMode,
+    saveAliases
+  } = req.body;
   if (!Array.isArray(rows) || rows.length === 0) {
     res.status(400).json({ error: "No sales rows found to import" });
     return;
   }
   const db = getDb();
-  const targetBranch = branchId || req.authUser.branchId || "branch-piassa";
+  const targetBranch = branchId || req.authUser.branchId || db.branches.find((b) => !b.deletedAt)?.id || "branch-piassa";
   if (!assertBranchAccess(req, res, targetBranch)) return;
-  let imported = 0;
-  for (const row of rows) {
-    const prod = db.products.find(
-      (p) => !p.deletedAt && (p.sku.toLowerCase() === String(row.sku || "").toLowerCase() || p.name.toLowerCase() === String(row.productName || "").toLowerCase())
-    );
-    if (!prod) continue;
-    const qty = Number(row.quantity || 1);
-    const price = Number(row.unitPrice || prod.sellingPrice);
-    try {
-      processSaleTransaction({
-        invoiceNumber: String(row.invoiceNumber || `POS-${Date.now().toString().slice(-5)}-${imported}`),
-        customerName: String(row.customerName || "POS Import"),
-        branchId: targetBranch,
-        paymentMethod: row.paymentMethod || "CASH",
-        items: [{ productId: prod.id, quantity: qty, unitPrice: price }],
-        discountType: row.discountType === "PERCENTAGE" ? "PERCENTAGE" : "FIXED",
-        discountValue: Number(row.discountValue ?? row.discount ?? 0),
-        manualOverride: true,
-        actorId: req.authUser.id,
-        actorName: req.authUser.fullName
-      });
-      imported++;
-    } catch {
-    }
+  try {
+    const result = processPosImportTransactions({
+      rows: rows.map((r) => ({
+        productId: r.productId ? String(r.productId) : void 0,
+        sku: r.sku ? String(r.sku) : void 0,
+        productName: r.productName ? String(r.productName) : void 0,
+        externalItemName: r.externalItemName ? String(r.externalItemName) : r.description ? String(r.description) : void 0,
+        category: r.category ? String(r.category) : void 0,
+        quantity: Number(r.quantity || 0),
+        unitPrice: Number(r.unitPrice || 0),
+        totalBeforeTax: r.totalBeforeTax !== void 0 ? Number(r.totalBeforeTax) : void 0,
+        adds: r.adds !== void 0 ? Number(r.adds) : void 0,
+        discount: r.discount !== void 0 ? Number(r.discount) : void 0,
+        discountType: r.discountType === "PERCENTAGE" ? "PERCENTAGE" : "FIXED",
+        discountValue: r.discountValue !== void 0 ? Number(r.discountValue) : void 0,
+        tax: r.tax !== void 0 ? Number(r.tax) : void 0,
+        grandTotal: r.grandTotal !== void 0 ? Number(r.grandTotal) : void 0,
+        customerName: r.customerName ? String(r.customerName) : void 0,
+        paymentMethod: r.paymentMethod,
+        invoiceNumber: r.invoiceNumber ? String(r.invoiceNumber) : void 0,
+        saveAlias: r.saveAlias !== void 0 ? Boolean(r.saveAlias) : void 0
+      })),
+      branchId: targetBranch,
+      paymentMethod,
+      customerName,
+      importSource,
+      reportDate,
+      groupingMode: groupingMode || "PER_CATEGORY",
+      saveAliases,
+      actorId: req.authUser.id,
+      actorName: req.authUser.fullName
+    });
+    const branchName = db.branches.find((b) => b.id === targetBranch)?.name || targetBranch;
+    const totalImportedValue = result.sales.reduce((s, inv) => s + inv.totalAmount, 0);
+    addAuditLog({
+      eventName: "POS Sales Imported",
+      description: `Imported ${result.importedInvoices} invoice(s) (${result.importedLines} item lines, ${Number(totalImportedValue.toFixed(2)).toLocaleString()} ETB) from "${importSource || "PEDSPOS CR V1.0.0"}"${reportDate ? ` [${reportDate}]` : ""} into "${branchName}"${result.overrideLinesCount > 0 ? ` \u2014 Safe POS Import Override on ${result.overrideLinesCount} zero/low-stock line(s)` : ""}${result.aliasesAdded > 0 ? ` \u2014 ${result.aliasesAdded} POS product alias(es) synced` : ""}.`,
+      actorId: req.authUser.id,
+      actorName: req.authUser.fullName,
+      action: "POS Sales Imported",
+      impactedEntity: `${result.importedInvoices} Invoices (${result.importedLines} Lines)`,
+      module: "Sales",
+      ...parseClientMeta(req)
+    });
+    res.json({
+      imported: result.importedInvoices,
+      ...result
+    });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
   }
-  addAuditLog({
-    eventName: "POS Sales Imported",
-    description: `Imported ${imported} POS sales rows via Excel/CSV into branch "${db.branches.find((b) => b.id === targetBranch)?.name || targetBranch}".`,
-    actorId: req.authUser.id,
-    actorName: req.authUser.fullName,
-    action: "POS Sales Imported",
-    impactedEntity: `${imported} Sales`,
-    module: "Sales",
-    ...parseClientMeta(req)
-  });
-  res.json({ imported });
 });
 transactionsRouter.delete("/sales/:id", requireAuth, requirePermission("sales", "delete"), (req, res) => {
   const existingSale = getDb().sales.find((s) => s.id === req.params.id && !s.deletedAt);

@@ -25,6 +25,7 @@ import {
   FINISHED_BATCH_LIFECYCLE_STEPS,
   FINISHED_BATCH_RECONCILIATION_EXAMPLES,
   MODULE_GUIDE_SECTIONS,
+  MODULE_PRIVILEGES_COMPLETE_GUIDE,
   SPECIAL_PRIVILEGES_AND_TOGGLES_GUIDE,
   SYSTEM_ABBREVIATIONS,
   SYSTEM_ROLE_SUMMARY,
@@ -216,7 +217,7 @@ async function generateWordManual(
         ['Supported Export Formats', 'PDF, Excel (.xlsx), CSV, and Print across Modules'],
         ['Authentication Mode', 'JWT Session + Dual-Channel OTP (Email + Ethiopian SMS)'],
         ['Engineered By', POWERED_BY],
-        ['Date', '2026-12-06 (Finalized Release)'],
+        ['Date', '2026-12-07 (Production Update)'],
       ],
       [35, 65]
     ),
@@ -389,6 +390,41 @@ async function generateWordManual(
       spacing: {before: 240, after: 100},
       children: [
         new TextRun({
+          text: 'Complete All-Module Privilege Reference (14 Modules × 5 Actions = 70 Module Privileges + Examples)',
+          bold: true,
+          size: 26,
+          color: TITLE_GREEN_HEX,
+          font: 'Calibri',
+        }),
+      ],
+    }),
+    new Paragraph({
+      spacing: {after: 120},
+      children: [
+        new TextRun({
+          text: 'Every module checkbox (View, Add/Create, Edit/Update, Delete, Export, and Row "All") governs specific capabilities across both the React interface and backend API authorization middleware:',
+          size: 20,
+          color: BLACK_HEX,
+          font: 'Calibri',
+        }),
+      ],
+    }),
+    makeDocxTable(
+      ['Module', 'View', 'Add / Create', 'Edit / Update', 'Delete', 'Export & Role Example'],
+      MODULE_PRIVILEGES_COMPLETE_GUIDE.map((m) => [
+        m.moduleName,
+        m.viewPurpose,
+        m.createPurpose,
+        m.updatePurpose,
+        m.deletePurpose,
+        `${m.exportPurpose}\n${m.exampleAssignment}`,
+      ]),
+      [14, 18, 17, 17, 15, 19]
+    ),
+    new Paragraph({
+      spacing: {before: 240, after: 100},
+      children: [
+        new TextRun({
           text: 'Special Cases, Conditional Checkboxes & Business Rules',
           bold: true,
           size: 26,
@@ -463,7 +499,7 @@ async function generateWordManual(
       spacing: {after: 120},
       children: [
         new TextRun({
-          text: '• Left Sidebar & Collapsible Modules (Enterprise ERP Shell): Fixed 240px left sidebar with sticky top nav and dark-mode toggle. Collapsible Categories dropdown (All Categories, Product Category, Raw Material Category), Inventory dropdown (Stock Overview, Purchase Requests PRO/RFQ, Stock Receive Queue, Raw Material Queue, Receive Stock, Stock Transfer, Stock Out / Adjustment), and Raw Materials dropdown (Raw Materials Catalog, Available Raw Material, My Usage, Requisition Queue).\n• End-to-End Flow: Inventory/Store Officer creates multi-item PRO/RFQ (RFQ00001+) -> Purchasing Officer reviews & accepts items and logs Purchase -> Inventory Officer verifies and accepts full or partial quantities in Stock Receive Queue -> Sales Officer requests raw materials -> Inventory Officer approves in Inventory -> Raw Material Queue into Available Raw Material -> Privileged roles prepare in Recipes module (conditional Manual Override if empty/short, logged to Override History) -> Sales & POS sells recipe-configured Products & direct-sale items (supporting Bar Sale Returns).\n• Universal Role-Scoped Dashboard & Executive All Mode: Every authenticated user has Dashboard in the sidebar scoped to their permitted modules/branches; assigning all 5 Dashboard checkboxes unlocks the full Super Admin Executive Dashboard.\n• Complete Audit Logging & Branch Isolation: Every system activity is recorded with before/after context in Audit Logs. Non-Super Admin users default to Single Branch access unless assigned Selected or All Branches.\n• Sortable Enterprise Tables & Pagination: Sticky table headers, column sorting, search, Export Report (As PDF, As Excel, As CSV, Print), and unified pagination (5, 10, 25, 50, 100, All) displaying "Showing X–Y of Z records".',
+          text: '• Left Sidebar & Collapsible Modules (Enterprise ERP Shell): Fixed 240px left sidebar with sticky top nav and dark-mode toggle. Collapsible Categories dropdown (All Categories, Product Category, Raw Material Category), Inventory dropdown (Stock Overview, Purchase Requests PRO/RFQ, Stock Receive Queue, Raw Material Queue, Receive Stock, Multi-Item Stock Transfer, Multi-Item Stock Out / Adjustment), and Raw Materials dropdown (Raw Materials Catalog, Available Raw Material, My Usage, Requisition Queue).\n• Top-Right Header Controls (All Roles): User Guide, Notification Bell ("Mark all read" + panel-only "Clear" beside "View all alerts"), Dark/Light Mode switch, and User Profile menu open on a single click and auto-close cleanly on outside click, Escape, or page/action selection.\n• End-to-End Flow: Inventory/Store Officer creates multi-item PRO/RFQ (RFQ00001+) -> Purchasing Officer reviews & accepts items and logs Purchase -> Inventory Officer verifies and accepts full or partial quantities in Stock Receive Queue -> Sales Officer requests raw materials -> Inventory Officer approves in Inventory -> Raw Material Queue into Available Raw Material -> Privileged roles prepare in Recipes module (conditional Manual Override if empty/short, logged to Override History) -> Sales & POS sells recipe-configured Products & direct-sale items (supporting Bar Sale Returns).\n• Universal Role-Scoped Dashboard & Executive All Mode: Every authenticated user has Dashboard in the sidebar scoped to their permitted modules/branches; assigning all 5 Dashboard checkboxes unlocks the full Super Admin Executive Dashboard.\n• Complete Audit Logging & Branch Isolation: Every system activity is recorded with before/after context in Audit Logs. Non-Super Admin users default to Single Branch access unless assigned Selected or All Branches.\n• Sortable Enterprise Tables & Pagination: Sticky table headers, column sorting, search, Export Report (As PDF, As Excel, As CSV, Print), and unified pagination (5, 10, 25, 50, 100, All) displaying "Showing X–Y of Z records".',
           size: 20,
           color: BLACK_HEX,
           font: 'Calibri',
@@ -892,7 +928,7 @@ function generatePdfManual(
       ['Supported Exports', 'PDF, Excel (.xlsx), CSV, and Print across Modules'],
       ['Authentication Mode', 'JWT Session + Dual-Channel OTP (Email + Ethiopian SMS)'],
       ['Engineered By', POWERED_BY],
-      ['Date', '2026-12-06 (Finalized Release)'],
+      ['Date', '2026-12-07 (Production Update)'],
     ],
     theme: 'grid',
     headStyles: {fillColor: SYSTEM_RGB, textColor: 255, fontStyle: 'bold'},
@@ -1026,6 +1062,52 @@ function generatePdfManual(
   setTitleGreen();
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(13);
+  doc.text('All 14 Modules & 70 Standard Action Privileges (With Purpose & Examples)', margin, y);
+  y += 5.5;
+  setBlack();
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(9.1);
+  doc.text(
+    'Detailed breakdown of View, Add/Create, Edit/Update, Delete, and Export privileges across all 14 ERP modules (combined with the 5 Special Privileges = 75 Total Privileges):',
+    margin,
+    y
+  );
+  y += 4;
+
+  autoTable(doc, {
+    startY: y,
+    margin: {left: margin, right: margin, bottom: 20},
+    head: [['Module', 'View', 'Add / Create', 'Edit / Update', 'Delete', 'Export & Role Example']],
+    body: MODULE_PRIVILEGES_COMPLETE_GUIDE.map((m) => [
+      m.moduleName,
+      m.viewPurpose,
+      m.createPurpose,
+      m.updatePurpose,
+      m.deletePurpose,
+      `${m.exportPurpose}\n${m.exampleAssignment}`,
+    ]),
+    theme: 'grid',
+    headStyles: {fillColor: SYSTEM_RGB, textColor: 255, fontStyle: 'bold', fontSize: 8.1},
+    bodyStyles: {textColor: [0, 0, 0], fontSize: 7.2, lineColor: SYSTEM_RGB, lineWidth: 0.2},
+    columnStyles: {
+      0: {cellWidth: 24, fontStyle: 'bold', textColor: SYSTEM_RGB},
+      1: {cellWidth: 32},
+      2: {cellWidth: 31},
+      3: {cellWidth: 31},
+      4: {cellWidth: 27},
+      5: {cellWidth: contentW - 145},
+    },
+  });
+
+  const afterModPrivY = (doc as unknown as {lastAutoTable?: {finalY: number}}).lastAutoTable?.finalY || 220;
+  y = afterModPrivY + 8;
+  if (y > pageH - 55) {
+    doc.addPage();
+    y = 22;
+  }
+  setTitleGreen();
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(13);
   doc.text('Special Cases, Conditional Checkboxes & Business Rules', margin, y);
   y += 5.5;
   setBlack();
@@ -1112,7 +1194,8 @@ function generatePdfManual(
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(9.2);
   const globalTips = [
-    '• Left Sidebar Dropdowns: Categories expands to All Categories, Product Category, and Raw Material Category; Inventory expands to Stock Overview, Purchase Requests, Stock Receive Queue, Raw Material Queue, Receive Stock, Stock Transfer, and Stock Out / Adjustment; Raw Materials expands to Raw Materials Catalog, Available Raw Material, My Usage, and Requisition Queue.',
+    '• Left Sidebar Dropdowns: Categories expands to All Categories, Product Category, and Raw Material Category; Inventory expands to Stock Overview, Purchase Requests, Stock Receive Queue, Raw Material Queue, Receive Stock, Multi-Item Stock Transfer, and Multi-Item Stock Out / Adjustment; Raw Materials expands to Raw Materials Catalog, Available Raw Material, My Usage, and Requisition Queue.',
+    '• Top-Right Header Menus (All Roles): User Guide, Notification Bell ("Mark all read" + panel-only "Clear" beside "View all alerts"), Theme Toggle, and User Profile open on single click and close automatically on outside click, Escape, or route/action change.',
     '• Controlled Flow: Inventory PRO/RFQ Purchase Request -> Purchase Officer acceptance & GRN Purchase -> Inventory Officer full/partial Stock Receive Queue -> Sales Officer Raw Material Request -> Inventory -> Raw Material Queue approval -> Recipes Preparation (conditional Manual Override) -> Sales & POS.',
     '• Universal Role Dashboard: Every user sees Dashboard scoped by role permissions; selecting "All" 5 Dashboard checkboxes unlocks the Full Executive Dashboard.',
     '• Complete Audit Logs & Timeline: Tracks every auth, inventory, RFQ, partial/full GRN, raw material queue, recipe, sale, return, user, role, and setting event.',

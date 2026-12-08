@@ -9147,6 +9147,19 @@
   ],
   "alerts": [
     {
+      "id": "alt-c9272c31",
+      "type": "HIGH_STOCK_EXPIRY_WARNING",
+      "severity": "WARNING",
+      "title": "High-Qty Pre-Expiry Alert (Main Warehouse): Highland Spring Water",
+      "message": "136 Bottle at Main Warehouse exceeds 100 Bottle before expiry (10/6/2027, 302 day(s) left · Batch WAT-2611-01).",
+      "productId": "prod-water",
+      "branchId": "branch-bole",
+      "batchId": "batch-5",
+      "lastNotifiedAt": "2026-12-08T10:16:27.581Z",
+      "isRead": false,
+      "createdAt": "2026-12-08T10:16:27.581Z"
+    },
+    {
       "type": "OUT_OF_STOCK",
       "severity": "CRITICAL",
       "title": "Out of Stock (Mexico): Sprice Juice",
@@ -9491,7 +9504,7 @@
       "mode": "light",
       "textColor": "",
       "buttonColor": "",
-      "primaryColor": "#0787F5",
+      "primaryColor": "#2563EB",
       "sidebarBgColor": "",
       "backgroundColor": "",
       "sidebarTextColor": ""
@@ -9508,12 +9521,37 @@
       "autoReorderTrigger": true,
       "lossVarianceAlerts": true,
       "defaultReorderLevel": 10,
-      "passwordExpiryAlerts": true
+      "passwordExpiryAlerts": true,
+      "highStockExpiryAlerts": true,
+      "highStockExpiryThreshold": 100,
+      "highStockExpiryIntervalDays": 2
     },
     "backup": {
       "frequency": "DAILY",
       "lastBackupAt": "2026-11-21T05:06:30.561Z",
       "autoBackupEnabled": true
+    },
+    "sales": {
+      "defaultVatRate": 15,
+      "allowPosDiscount": true,
+      "maxDiscountPercent": 50,
+      "allowReturns": true,
+      "requireReturnReason": true,
+      "autoPrintReceipt": false
+    },
+    "purchases": {
+      "requireApprovalForGrn": true,
+      "defaultLeadTimeDays": 3,
+      "autoSyncRecipeCostOnGrn": true,
+      "allowPartialPrApproval": true
+    },
+    "recipes": {
+      "defaultMarkupPercent": 30,
+      "autoSuggestSellingPrice": true,
+      "allowManualOverrideAlert": true,
+      "defaultYieldUnit": "Portion"
     }
-  }
+  },
+  "purchaseRequests": [],
+  "recipeProductions": []
 }

@@ -67,18 +67,27 @@ export function evaluateExpiryAndOverstockAlerts(now = new Date()): boolean {
 
     // Standard Near Expiry warning window
     if (notif.nearExpiryAlerts !== false && daysLeft <= nearExpiryDays) {
-      const beforeLen = db.alerts.length;
-      pushAlert({
-        type: 'NEAR_EXPIRY',
-        severity: daysLeft <= 3 ? 'CRITICAL' : 'WARNING',
-        title: `Near Expiry Batch (${branchName}): ${batch.batchNumber}`,
-        message: `${batch.quantity} ${product.unit} of ${product.name} at ${branchName} expires in ${daysLeft} day(s) (${new Date(batch.expiryDate).toLocaleDateString()}).`,
-        productId: product.id,
-        branchId: batch.branchId,
-        batchId: batch.id,
-        lastNotifiedAt: nowIso,
-      });
-      if (db.alerts.length !== beforeLen) changed = true;
+      const existingNearExpiry = db.alerts.find(
+        (a) =>
+          a.type === 'NEAR_EXPIRY' &&
+          a.productId === product.id &&
+          (a.branchId || '') === batch.branchId &&
+          (a.batchId || '') === batch.id
+      );
+      if (!existingNearExpiry) {
+        const beforeLen = db.alerts.length;
+        pushAlert({
+          type: 'NEAR_EXPIRY',
+          severity: daysLeft <= 3 ? 'CRITICAL' : 'WARNING',
+          title: `Near Expiry Batch (${branchName}): ${batch.batchNumber}`,
+          message: `${batch.quantity} ${product.unit} of ${product.name} at ${branchName} expires in ${daysLeft} day(s) (${new Date(batch.expiryDate).toLocaleDateString()}).`,
+          productId: product.id,
+          branchId: batch.branchId,
+          batchId: batch.id,
+          lastNotifiedAt: nowIso,
+        });
+        if (db.alerts.length !== beforeLen) changed = true;
+      }
     }
 
     const key = `${product.id}::${batch.branchId}`;

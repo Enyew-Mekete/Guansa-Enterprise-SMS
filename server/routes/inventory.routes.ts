@@ -85,60 +85,146 @@ inventoryRouter.post('/inventory/receive', requireAuth, requirePermission('inven
 });
 
 inventoryRouter.post('/inventory/out', requireAuth, requirePermission('inventory', 'update'), (req: AuthedRequest, res) => {
-  const {productId, branchId, quantity, outType, reason, reference} = req.body;
-  if (!productId || !branchId || !quantity || Number(quantity) <= 0) {
-    res.status(400).json({error: 'Raw material, branch, and positive quantity are required'});
+  const {productId, branchId, quantity, outType, reason, reference, items} = req.body as {
+    productId?: string;
+    branchId?: string;
+    quantity?: number;
+    outType?: string;
+    reason?: string;
+    reference?: string;
+    items?: Array<{
+      productId?: string;
+      quantity?: number;
+      outType?: string;
+      reason?: string;
+    }>;
+  };
+  if (!branchId) {
+    res.status(400).json({error: 'Branch is required'});
     return;
   }
   if (!assertBranchAccess(req, res, String(branchId))) return;
+
+  const rawItems =
+    Array.isArray(items) && items.length > 0
+      ? items
+      : [{productId, quantity, outType, reason}];
+
+  if (rawItems.length === 0) {
+    res.status(400).json({error: 'At least one raw material line item is required'});
+    return;
+  }
+
   const db = getDb();
-  const product = db.products.find((p) => p.id === productId && !p.deletedAt);
-  if (!product) {
-    res.status(404).json({error: 'Raw material not found'});
-    return;
+  const baseOutType = (outType || 'INTERNAL_CONSUMPTION') as StockMovement['type'];
+  const baseReason = String(reason || '').trim();
+
+  // Atomic upfront validation across all lines (including cumulative quantities for duplicate material lines)
+  const cumulativeByProduct = new Map<string, number>();
+  const resolvedLines: Array<{
+    product: (typeof db.products)[number];
+    qty: number;
+    movType: StockMovement['type'];
+    lineReason: string;
+  }> = [];
+
+  for (let idx = 0; idx < rawItems.length; idx += 1) {
+    const line = rawItems[idx];
+    const pid = line?.productId ? String(line.productId) : '';
+    const qty = Number(line?.quantity);
+    if (!pid || !Number.isFinite(qty) || qty <= 0) {
+      res.status(400).json({
+        error: `Line #${idx + 1}: Raw material and positive quantity are required`,
+      });
+      return;
+    }
+    const product = db.products.find((p) => p.id === pid && !p.deletedAt);
+    if (!product) {
+      res.status(404).json({error: `Line #${idx + 1}: Raw material not found`});
+      return;
+    }
+    if (product.isFinishedGood) {
+      res.status(400).json({
+        error: `Line #${idx + 1}: Only raw materials can be adjusted in Inventory. Manage finished products in Products or Recipes.`,
+      });
+      return;
+    }
+    const movType = (line?.outType || baseOutType || 'INTERNAL_CONSUMPTION') as StockMovement['type'];
+    const prevAccum = cumulativeByProduct.get(product.id) ?? 0;
+    const nextAccum = Number((prevAccum + qty).toFixed(4));
+    const available = product.branchStocks[branchId] ?? 0;
+    if (available < nextAccum && movType !== 'ADJUSTMENT') {
+      res.status(400).json({
+        error: `Line #${idx + 1}: Insufficient "${product.name}" stock at selected branch (available: ${available} ${product.unit}, requested total: ${nextAccum} ${product.unit})`,
+      });
+      return;
+    }
+    cumulativeByProduct.set(product.id, nextAccum);
+    const lineReason =
+      String(line?.reason || baseReason || '').trim() || `Stock issued (${movType})`;
+    resolvedLines.push({
+      product,
+      qty: Number(qty.toFixed(4)),
+      movType,
+      lineReason,
+    });
   }
-  if (product.isFinishedGood) {
-    res.status(400).json({error: 'Only raw materials can be adjusted in Inventory. Manage finished products in Products or Recipes.'});
-    return;
+
+  const ref = String(reference || '').trim() || `OUT-${Date.now().toString().slice(-6)}`;
+  for (const line of resolvedLines) {
+    adjustProductStock({
+      product: line.product,
+      branchId: String(branchId),
+      delta: -line.qty,
+      type: line.movType,
+      reason: line.lineReason,
+      reference: ref,
+      actorId: req.authUser!.id,
+      actorName: req.authUser!.fullName,
+    });
   }
-  const qty = Number(quantity);
-  const available = product.branchStocks[branchId] ?? 0;
-  if (available < qty && outType !== 'ADJUSTMENT') {
-    res.status(400).json({error: `Insufficient stock at selected branch (available: ${available} ${product.unit})`});
-    return;
-  }
-  const ref = reference || `OUT-${Date.now().toString().slice(-6)}`;
-  const movType = (outType || 'INTERNAL_CONSUMPTION') as StockMovement['type'];
-  adjustProductStock({
-    product,
-    branchId,
-    delta: -qty,
-    type: movType,
-    reason: reason || `Stock issued (${movType})`,
-    reference: ref,
-    actorId: req.authUser!.id,
-    actorName: req.authUser!.fullName,
-  });
 
   const branchName = db.branches.find((b) => b.id === branchId)?.name || branchId;
+  const itemsSummary = resolvedLines
+    .map((l) => `${l.qty} ${l.product.unit} "${l.product.name}"`)
+    .join(', ');
   addAuditLog({
     eventName: 'Stock Issued',
-    description: `Issued ${qty} ${product.unit} of "${product.name}" from "${branchName}" (${movType} · Ref: ${ref}${reason ? ` · ${reason}` : ''}).`,
+    description: `Issued ${itemsSummary} from "${branchName}" (${baseOutType} · Ref: ${ref}${baseReason ? ` · ${baseReason}` : ''}).`,
     actorId: req.authUser!.id,
     actorName: req.authUser!.fullName,
     action: 'Stock Issued / Adjusted',
-    impactedEntity: product.name,
+    impactedEntity:
+      resolvedLines.length === 1
+        ? resolvedLines[0].product.name
+        : `${resolvedLines.length} Raw Materials (${ref})`,
     module: 'Inventory',
     ...parseClientMeta(req),
   });
   persist();
-  res.json({product});
+  const affectedProducts = Array.from(new Set(resolvedLines.map((l) => l.product)));
+  res.json({
+    product: affectedProducts[0],
+    products: affectedProducts,
+    reference: ref,
+    count: resolvedLines.length,
+  });
 });
 
 inventoryRouter.post('/inventory/transfer', requireAuth, requirePermission('inventory', 'update'), (req: AuthedRequest, res) => {
-  const {fromBranchId, toBranchId, productId, quantity, notes} = req.body;
-  if (!fromBranchId || !toBranchId || !productId || !quantity || Number(quantity) <= 0) {
-    res.status(400).json({error: 'Source branch, target branch, raw material, and quantity required'});
+  const {fromBranchId, toBranchId, productId, quantity, notes, items} = req.body as {
+    fromBranchId?: string;
+    toBranchId?: string;
+    productId?: string;
+    quantity?: number;
+    notes?: string;
+    items?: Array<{
+      productId?: string;
+      quantity?: number;
+    }>;
+  };
+  if (!fromBranchId || !toBranchId) {
+    res.status(400).json({error: 'Source branch and target branch are required'});
     return;
   }
   if (fromBranchId === toBranchId) {
@@ -151,72 +237,128 @@ inventoryRouter.post('/inventory/transfer', requireAuth, requirePermission('inve
   ) {
     return;
   }
-  const db = getDb();
-  const product = db.products.find((p) => p.id === productId && !p.deletedAt);
-  if (!product) {
-    res.status(404).json({error: 'Raw material not found'});
-    return;
-  }
-  if (product.isFinishedGood) {
-    res.status(400).json({error: 'Only raw materials currently available in stock can be transferred between stores.'});
-    return;
-  }
-  const qty = Number(quantity);
-  const avail = product.branchStocks[fromBranchId] ?? 0;
-  if (avail < qty) {
-    res.status(400).json({error: `Insufficient stock in source branch (available: ${avail} ${product.unit})`});
-    return;
-  }
-  const code = `TRF-${Date.now().toString().slice(-6)}`;
-  adjustProductStock({
-    product,
-    branchId: fromBranchId,
-    delta: -qty,
-    type: 'TRANSFER_OUT',
-    reason: notes || `Transfer to ${toBranchId}`,
-    reference: code,
-    actorId: req.authUser!.id,
-    actorName: req.authUser!.fullName,
-  });
-  adjustProductStock({
-    product,
-    branchId: toBranchId,
-    delta: qty,
-    type: 'TRANSFER_IN',
-    reason: notes || `Transfer from ${fromBranchId}`,
-    reference: code,
-    actorId: req.authUser!.id,
-    actorName: req.authUser!.fullName,
-  });
 
-  const transfer = {
-    id: uid('trf'),
-    transferCode: code,
-    fromBranchId,
-    toBranchId,
-    productId,
-    quantity: qty,
-    notes: String(notes || ''),
-    status: 'COMPLETED' as const,
-    createdBy: req.authUser!.fullName,
-    createdAt: new Date().toISOString(),
-    deletedAt: null,
-  };
-  db.transfers.unshift(transfer);
+  const rawItems =
+    Array.isArray(items) && items.length > 0 ? items : [{productId, quantity}];
+  if (rawItems.length === 0) {
+    res.status(400).json({error: 'At least one raw material line item is required'});
+    return;
+  }
+
+  const db = getDb();
+  const cumulativeByProduct = new Map<string, number>();
+  const resolvedLines: Array<{
+    product: (typeof db.products)[number];
+    qty: number;
+  }> = [];
+
+  for (let idx = 0; idx < rawItems.length; idx += 1) {
+    const line = rawItems[idx];
+    const pid = line?.productId ? String(line.productId) : '';
+    const qty = Number(line?.quantity);
+    if (!pid || !Number.isFinite(qty) || qty <= 0) {
+      res.status(400).json({
+        error: `Line #${idx + 1}: Raw material and positive quantity are required`,
+      });
+      return;
+    }
+    const product = db.products.find((p) => p.id === pid && !p.deletedAt);
+    if (!product) {
+      res.status(404).json({error: `Line #${idx + 1}: Raw material not found`});
+      return;
+    }
+    if (product.isFinishedGood) {
+      res.status(400).json({
+        error: `Line #${idx + 1}: Only raw materials currently available in stock can be transferred between stores.`,
+      });
+      return;
+    }
+    const prevAccum = cumulativeByProduct.get(product.id) ?? 0;
+    const nextAccum = Number((prevAccum + qty).toFixed(4));
+    const avail = product.branchStocks[fromBranchId] ?? 0;
+    if (avail < nextAccum) {
+      res.status(400).json({
+        error: `Line #${idx + 1}: Insufficient "${product.name}" stock in source branch (available: ${avail} ${product.unit}, requested total: ${nextAccum} ${product.unit})`,
+      });
+      return;
+    }
+    cumulativeByProduct.set(product.id, nextAccum);
+    resolvedLines.push({
+      product,
+      qty: Number(qty.toFixed(4)),
+    });
+  }
+
+  const code = `TRF-${Date.now().toString().slice(-6)}`;
+  const nowIso = new Date().toISOString();
+  const createdTransfers = [];
+
+  for (const line of resolvedLines) {
+    adjustProductStock({
+      product: line.product,
+      branchId: String(fromBranchId),
+      delta: -line.qty,
+      type: 'TRANSFER_OUT',
+      reason: notes || `Transfer to ${toBranchId}`,
+      reference: code,
+      actorId: req.authUser!.id,
+      actorName: req.authUser!.fullName,
+    });
+    adjustProductStock({
+      product: line.product,
+      branchId: String(toBranchId),
+      delta: line.qty,
+      type: 'TRANSFER_IN',
+      reason: notes || `Transfer from ${fromBranchId}`,
+      reference: code,
+      actorId: req.authUser!.id,
+      actorName: req.authUser!.fullName,
+    });
+
+    const transfer = {
+      id: uid('trf'),
+      transferCode: code,
+      fromBranchId: String(fromBranchId),
+      toBranchId: String(toBranchId),
+      productId: line.product.id,
+      quantity: line.qty,
+      notes: String(notes || ''),
+      status: 'COMPLETED' as const,
+      createdBy: req.authUser!.fullName,
+      createdAt: nowIso,
+      deletedAt: null,
+    };
+    db.transfers.unshift(transfer);
+    createdTransfers.push(transfer);
+  }
+
   const fromName = db.branches.find((b) => b.id === fromBranchId)?.name || fromBranchId;
   const toName = db.branches.find((b) => b.id === toBranchId)?.name || toBranchId;
+  const itemsSummary = resolvedLines
+    .map((l) => `${l.qty} ${l.product.unit} "${l.product.name}"`)
+    .join(', ');
   addAuditLog({
     eventName: 'Stock Transfer Completed',
-    description: `Transferred ${qty} ${product.unit} of "${product.name}" from "${fromName}" → "${toName}" (${code}).`,
+    description: `Transferred ${itemsSummary} from "${fromName}" → "${toName}" (${code}).`,
     actorId: req.authUser!.id,
     actorName: req.authUser!.fullName,
     action: 'Branch Stock Transfer',
-    impactedEntity: product.name,
+    impactedEntity:
+      resolvedLines.length === 1
+        ? resolvedLines[0].product.name
+        : `${resolvedLines.length} Raw Materials (${code})`,
     module: 'Inventory',
     ...parseClientMeta(req),
   });
   persist();
-  res.status(201).json({transfer, product});
+  const affectedProducts = Array.from(new Set(resolvedLines.map((l) => l.product)));
+  res.status(201).json({
+    transfer: createdTransfers[0],
+    transfers: createdTransfers,
+    transferCode: code,
+    product: affectedProducts[0],
+    products: affectedProducts,
+  });
 });
 
 // ==================== PURCHASE REQUESTS ====================

@@ -201,6 +201,9 @@ catalogRouter.post('/products', requireAuth, requirePermission('products', 'crea
     trackExpiry: Boolean(body.trackExpiry),
     isFinishedGood: body.isFinishedGood !== undefined ? Boolean(body.isFinishedGood) : true,
     allowDirectSale: body.allowDirectSale !== undefined ? Boolean(body.allowDirectSale) : true,
+    externalAliases: Array.isArray(body.externalAliases)
+      ? body.externalAliases.map((s: unknown) => String(s).trim()).filter(Boolean)
+      : [],
     status: 'ACTIVE',
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString(),
@@ -428,6 +431,17 @@ catalogRouter.put('/products/:id', requireAuth, requirePermission('products', 'u
   if (body.allowDirectSale !== undefined && Boolean(body.allowDirectSale) !== Boolean(product.allowDirectSale)) {
     changes.push(`Direct POS Sale: ${product.allowDirectSale ? 'Yes' : 'No'} → ${Boolean(body.allowDirectSale) ? 'Yes' : 'No'}`);
     product.allowDirectSale = Boolean(body.allowDirectSale);
+  }
+  if (Array.isArray(body.externalAliases)) {
+    const cleanAliases = Array.from(
+      new Set(body.externalAliases.map((s: unknown) => String(s).trim()).filter(Boolean))
+    ) as string[];
+    const prevAliases = (product.externalAliases || []).join(', ');
+    const nextAliases = cleanAliases.join(', ');
+    if (prevAliases !== nextAliases) {
+      changes.push(`POS Aliases: [${prevAliases || '—'}] → [${nextAliases || '—'}]`);
+      product.externalAliases = cleanAliases;
+    }
   }
   if (body.status && body.status !== product.status) {
     changes.push(`Status: ${product.status} → ${body.status}`);

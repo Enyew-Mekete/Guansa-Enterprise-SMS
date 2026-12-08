@@ -247,6 +247,7 @@ export async function loadDatabaseFromPostgres(pool: Pool): Promise<AppDatabase>
     trackExpiry: Boolean(r.track_expiry),
     isFinishedGood: Boolean(r.is_finished_good),
     allowDirectSale: Boolean(r.allow_direct_sale),
+    externalAliases: Array.isArray(r.external_aliases) ? r.external_aliases : [],
     status: r.status as 'ACTIVE' | 'INACTIVE',
     createdAt: toIso(r.created_at),
     updatedAt: toIso(r.updated_at),
@@ -374,6 +375,9 @@ export async function loadDatabaseFromPostgres(pool: Pool): Promise<AppDatabase>
       returnedQty: Number(row.returned_qty ?? 0),
       unitPrice: Number(row.unit_price ?? 0),
       unitCost: Number(row.unit_cost ?? 0),
+      externalItemName: row.external_item_name ?? undefined,
+      importOverride: Boolean(row.import_override),
+      importOverrideQty: Number(row.import_override_qty ?? 0),
       recipeUsed: Boolean(row.recipe_used),
       recipeDeductions: row.recipe_deductions ?? undefined,
     });
@@ -409,6 +413,11 @@ export async function loadDatabaseFromPostgres(pool: Pool): Promise<AppDatabase>
       returnedAmount: Number(r.returned_amount ?? 0),
       returns: Array.isArray(r.returns_history) ? r.returns_history : [],
       manualOverride: Boolean(r.manual_override),
+      importSource: r.import_source ?? undefined,
+      importCategory: r.import_category ?? undefined,
+      importReportDate: r.import_report_date ?? undefined,
+      importOverrideCount: Number(r.import_override_count ?? 0) || undefined,
+      importNotes: r.import_notes ?? undefined,
       salesPersonId: r.sales_person_id ?? undefined,
       createdBy: r.created_by,
       createdAt: toIso(r.created_at),
@@ -1002,9 +1011,9 @@ export async function syncDatabaseToPostgres(
         INSERT INTO gm_products (
           id, name, sku, barcode, category_id, unit, variant, cost_price, selling_price,
           reorder_level, current_qty, branch_stocks, image_url, track_expiry, is_finished_good,
-          allow_direct_sale, status, created_at, updated_at, deleted_at
+          allow_direct_sale, external_aliases, status, created_at, updated_at, deleted_at
         )
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13,$14,$15,$16,$17,$18,$19,$20)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13,$14,$15,$16,$17::jsonb,$18,$19,$20,$21)
         ON CONFLICT (id) DO UPDATE SET
           name = EXCLUDED.name,
           sku = EXCLUDED.sku,
@@ -1021,6 +1030,7 @@ export async function syncDatabaseToPostgres(
           track_expiry = EXCLUDED.track_expiry,
           is_finished_good = EXCLUDED.is_finished_good,
           allow_direct_sale = EXCLUDED.allow_direct_sale,
+          external_aliases = EXCLUDED.external_aliases,
           status = EXCLUDED.status,
           updated_at = EXCLUDED.updated_at,
           deleted_at = EXCLUDED.deleted_at;
@@ -1042,6 +1052,7 @@ export async function syncDatabaseToPostgres(
           p.trackExpiry,
           p.isFinishedGood,
           Boolean(p.allowDirectSale),
+          JSON.stringify(p.externalAliases || []),
           p.status,
           p.createdAt,
           p.updatedAt,
@@ -1260,9 +1271,10 @@ export async function syncDatabaseToPostgres(
           id, invoice_number, customer_name, branch_id, payment_method, subtotal,
           discount_type, discount_value, discount_amount, discount,
           tax, total_amount, total_cogs, returned_amount, returns_history,
-          manual_override, sales_person_id, created_by, created_at, deleted_at
+          manual_override, import_source, import_category, import_report_date, import_override_count, import_notes,
+          sales_person_id, created_by, created_at, deleted_at
         )
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15::jsonb,$16,$17,$18,$19,$20)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15::jsonb,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25)
         ON CONFLICT (id) DO UPDATE SET
           customer_name = EXCLUDED.customer_name,
           branch_id = EXCLUDED.branch_id,
@@ -1278,6 +1290,11 @@ export async function syncDatabaseToPostgres(
           returned_amount = EXCLUDED.returned_amount,
           returns_history = EXCLUDED.returns_history,
           manual_override = EXCLUDED.manual_override,
+          import_source = EXCLUDED.import_source,
+          import_category = EXCLUDED.import_category,
+          import_report_date = EXCLUDED.import_report_date,
+          import_override_count = EXCLUDED.import_override_count,
+          import_notes = EXCLUDED.import_notes,
           sales_person_id = EXCLUDED.sales_person_id,
           deleted_at = EXCLUDED.deleted_at;
         `,
@@ -1298,6 +1315,11 @@ export async function syncDatabaseToPostgres(
           s.returnedAmount ?? 0,
           JSON.stringify(s.returns || []),
           s.manualOverride,
+          s.importSource ?? null,
+          s.importCategory ?? null,
+          s.importReportDate ?? null,
+          s.importOverrideCount ?? 0,
+          s.importNotes ?? null,
           s.salesPersonId ?? null,
           s.createdBy,
           s.createdAt,
@@ -1309,8 +1331,11 @@ export async function syncDatabaseToPostgres(
         const item = s.items[idx];
         await client.query(
           `
-          INSERT INTO gm_sale_items (id, sale_id, line_index, product_id, quantity, returned_qty, unit_price, unit_cost, recipe_used, recipe_deductions)
-          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb);
+          INSERT INTO gm_sale_items (
+            id, sale_id, line_index, product_id, quantity, returned_qty, unit_price, unit_cost,
+            external_item_name, import_override, import_override_qty, recipe_used, recipe_deductions
+          )
+          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::jsonb);
           `,
           [
             `${s.id}-item-${idx}`,
@@ -1321,6 +1346,9 @@ export async function syncDatabaseToPostgres(
             item.returnedQty ?? 0,
             item.unitPrice,
             item.unitCost,
+            item.externalItemName ?? null,
+            Boolean(item.importOverride),
+            item.importOverrideQty ?? 0,
             Boolean(item.recipeUsed),
             item.recipeDeductions ? JSON.stringify(item.recipeDeductions) : null,
           ]

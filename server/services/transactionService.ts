@@ -21,6 +21,7 @@ import {getDb, persist, uid} from '../db/store.ts';
 import {
   adjustProductStock,
   evaluateExpiryAndOverstockAlerts,
+  evaluateProductAlerts,
 } from './inventoryService.ts';
 import {recomputeAllocationVariance} from './requisitionService.ts';
 
@@ -820,11 +821,14 @@ function reverseSaleDeductions(params: {
       }
     } else {
       const prod = db.products.find((p) => p.id === oldItem.productId && !p.deletedAt);
-      if (prod) {
+      const restoreQty = oldItem.importOverride
+        ? Math.max(0, Number((oldItem.quantity - (oldItem.importOverrideQty || 0)).toFixed(4)))
+        : oldItem.quantity;
+      if (prod && restoreQty > 0) {
         adjustProductStock({
           product: prod,
           branchId: sale.branchId,
-          delta: oldItem.quantity,
+          delta: restoreQty,
           type: 'ADJUSTMENT',
           reason: `${params.reasonPrefix} ${sale.invoiceNumber}`,
           reference: sale.invoiceNumber,
@@ -1039,9 +1043,12 @@ export function updateSaleTransaction(params: {
         }
       }
     } else {
+      const restoreQty = oldItem.importOverride
+        ? Math.max(0, Number((oldItem.quantity - (oldItem.importOverrideQty || 0)).toFixed(4)))
+        : oldItem.quantity;
       restoredWarehouseByProduct.set(
         oldItem.productId,
-        (restoredWarehouseByProduct.get(oldItem.productId) || 0) + oldItem.quantity
+        (restoredWarehouseByProduct.get(oldItem.productId) || 0) + restoreQty
       );
     }
   }
@@ -1357,4 +1364,363 @@ export function processSaleReturn(params: {
 
   persist();
   return {sale, returnRecord};
+}
+
+export interface PosImportRowInput {
+  productId?: string;
+  sku?: string;
+  productName?: string;
+  externalItemName?: string;
+  category?: string;
+  quantity: number;
+  unitPrice: number;
+  totalBeforeTax?: number;
+  adds?: number;
+  discount?: number;
+  discountType?: DiscountType;
+  discountValue?: number;
+  tax?: number;
+  grandTotal?: number;
+  customerName?: string;
+  paymentMethod?: 'CASH' | 'TELEBIRR' | 'BANK_TRANSFER' | 'CARD';
+  invoiceNumber?: string;
+  saveAlias?: boolean;
+}
+
+export interface PosImportResultSummary {
+  importedInvoices: number;
+  importedLines: number;
+  skippedCount: number;
+  overrideLinesCount: number;
+  aliasesAdded: number;
+  sales: Sale[];
+  skippedRows: Array<{name: string; reason: string}>;
+}
+
+function findProductForPosImportRow(
+  products: Product[],
+  row: PosImportRowInput
+): Product | undefined {
+  if (row.productId) {
+    const byId = products.find((p) => p.id === row.productId && !p.deletedAt);
+    if (byId) return byId;
+  }
+  const skuClean = String(row.sku || '').trim().toLowerCase();
+  const extClean = String(row.externalItemName || row.productName || '')
+    .trim()
+    .toLowerCase();
+
+  if (skuClean) {
+    const bySkuOrBarcode = products.find(
+      (p) =>
+        !p.deletedAt &&
+        (p.sku.toLowerCase() === skuClean || p.barcode.toLowerCase() === skuClean)
+    );
+    if (bySkuOrBarcode) return bySkuOrBarcode;
+  }
+  if (extClean) {
+    const byAlias = products.find(
+      (p) =>
+        !p.deletedAt &&
+        Array.isArray(p.externalAliases) &&
+        p.externalAliases.some((a) => a.trim().toLowerCase() === extClean)
+    );
+    if (byAlias) return byAlias;
+
+    const byName = products.find(
+      (p) => !p.deletedAt && p.name.trim().toLowerCase() === extClean
+    );
+    if (byName) return byName;
+  }
+  return undefined;
+}
+
+export function processPosImportTransactions(params: {
+  rows: PosImportRowInput[];
+  branchId: string;
+  paymentMethod?: 'CASH' | 'TELEBIRR' | 'BANK_TRANSFER' | 'CARD';
+  customerName?: string;
+  importSource?: string;
+  reportDate?: string;
+  groupingMode?: 'PER_CATEGORY' | 'SINGLE_INVOICE' | 'PER_ROW';
+  saveAliases?: boolean;
+  actorId: string;
+  actorName: string;
+}): PosImportResultSummary {
+  const db = getDb();
+  const nowIso = new Date().toISOString();
+  const importSource = String(params.importSource || 'PEDSPOS CR V1.0.0').trim();
+  const groupingMode = params.groupingMode || 'PER_CATEGORY';
+  const defaultPayment = params.paymentMethod || 'CASH';
+  const saveAliases = params.saveAliases !== false;
+
+  const matchedEntries: Array<{
+    row: PosImportRowInput;
+    product: Product;
+    categoryLabel: string;
+    externalName: string;
+  }> = [];
+  const skippedRows: Array<{name: string; reason: string}> = [];
+  let aliasesAdded = 0;
+
+  for (const row of params.rows) {
+    const qty = Number(row.quantity);
+    if (!Number.isFinite(qty) || qty <= 0) {
+      skippedRows.push({
+        name: String(row.externalItemName || row.productName || row.sku || 'Unknown'),
+        reason: 'Quantity must be greater than 0',
+      });
+      continue;
+    }
+    const product = findProductForPosImportRow(db.products, row);
+    if (!product) {
+      skippedRows.push({
+        name: String(row.externalItemName || row.productName || row.sku || 'Unknown'),
+        reason: 'Unmapped product (not matched in Product Catalog)',
+      });
+      continue;
+    }
+
+    const externalName = String(row.externalItemName || row.productName || product.name).trim();
+    if (
+      saveAliases &&
+      row.saveAlias !== false &&
+      externalName &&
+      externalName.toLowerCase() !== product.name.trim().toLowerCase()
+    ) {
+      const existingAliases = Array.isArray(product.externalAliases)
+        ? product.externalAliases
+        : [];
+      const alreadyHas = existingAliases.some(
+        (a) => a.trim().toLowerCase() === externalName.toLowerCase()
+      );
+      if (!alreadyHas) {
+        product.externalAliases = [...existingAliases, externalName];
+        product.updatedAt = nowIso;
+        aliasesAdded += 1;
+      }
+    }
+
+    const catName =
+      String(row.category || '').trim() ||
+      db.categories.find((c) => c.id === product.categoryId)?.name ||
+      'POS Import';
+
+    matchedEntries.push({
+      row,
+      product,
+      categoryLabel: catName,
+      externalName,
+    });
+  }
+
+  if (matchedEntries.length === 0) {
+    throw new Error(
+      skippedRows.length > 0
+        ? `No valid mapped rows to import (${skippedRows[0].name}: ${skippedRows[0].reason})`
+        : 'No valid POS rows to import'
+    );
+  }
+
+  // Group entries: default is 1 Invoice per Category ('PER_CATEGORY')
+  const groups = new Map<string, typeof matchedEntries>();
+  for (let i = 0; i < matchedEntries.length; i++) {
+    const entry = matchedEntries[i];
+    const key =
+      groupingMode === 'SINGLE_INVOICE'
+        ? 'ALL_CATEGORIES'
+        : groupingMode === 'PER_ROW'
+        ? `ROW_${i}`
+        : entry.categoryLabel;
+    const list = groups.get(key) || [];
+    list.push(entry);
+    groups.set(key, list);
+  }
+
+  const createdSales: Sale[] = [];
+  let totalImportedLines = 0;
+  let totalOverrideLines = 0;
+  const dateStamp = nowIso.slice(2, 10).replace(/-/g, '');
+  let groupSeq = 0;
+
+  for (const [groupKey, entries] of groups.entries()) {
+    groupSeq += 1;
+    const categoryLabel =
+      groupingMode === 'SINGLE_INVOICE'
+        ? Array.from(new Set(entries.map((e) => e.categoryLabel))).join(', ')
+        : entries[0].categoryLabel;
+
+    const explicitInvoice =
+      entries.length === 1 && entries[0].row.invoiceNumber
+        ? String(entries[0].row.invoiceNumber).trim()
+        : '';
+    const slug = categoryLabel
+      .replace(/[^a-zA-Z0-9]+/g, '')
+      .slice(0, 6)
+      .toUpperCase() || 'CAT';
+    const baseInvoice =
+      explicitInvoice ||
+      `POS-${dateStamp}-${slug}-${Date.now().toString().slice(-4)}${groupSeq}`;
+    const invoiceNumber = db.sales.some((s) => s.invoiceNumber === baseInvoice)
+      ? `${baseInvoice}-${Math.floor(10 + Math.random() * 89)}`
+      : baseInvoice;
+
+    let groupSubtotal = 0;
+    let groupDiscount = 0;
+    let groupTax = 0;
+    let groupGrandTotal = 0;
+    let groupCogs = 0;
+    let groupOverrideCount = 0;
+    const processedItems: SaleItem[] = [];
+
+    for (const entry of entries) {
+      const {row, product, externalName} = entry;
+      const qty = Number(Number(row.quantity).toFixed(4));
+      const unitPrice = Number(
+        (row.unitPrice !== undefined && Number.isFinite(Number(row.unitPrice))
+          ? Number(row.unitPrice)
+          : product.sellingPrice || 0
+        ).toFixed(4)
+      );
+      const lineBeforeTax =
+        row.totalBeforeTax !== undefined && Number(row.totalBeforeTax) > 0
+          ? Number(row.totalBeforeTax)
+          : Number((qty * unitPrice).toFixed(2));
+      const lineAdds = Number(row.adds || 0);
+      const lineSubtotalWithAdds = Number((lineBeforeTax + lineAdds).toFixed(2));
+      const lineDiscount =
+        row.discount !== undefined
+          ? Number(row.discount)
+          : row.discountType === 'PERCENTAGE' && row.discountValue
+          ? Number((lineSubtotalWithAdds * (Number(row.discountValue) / 100)).toFixed(2))
+          : Number(row.discountValue || 0);
+      const lineNet = Math.max(0, Number((lineSubtotalWithAdds - lineDiscount).toFixed(2)));
+      const lineTax =
+        row.tax !== undefined && Number.isFinite(Number(row.tax))
+          ? Number(Number(row.tax).toFixed(2))
+          : Number((lineNet * 0.15).toFixed(2));
+      const lineGrand =
+        row.grandTotal !== undefined && Number(row.grandTotal) > 0
+          ? Number(Number(row.grandTotal).toFixed(2))
+          : Number((lineNet + lineTax).toFixed(2));
+
+      // Deduct EXISTING branch Product stock ONLY (never Raw Material / Available Raw Material).
+      // Apply safe POS import override when branch Product stock == 0 or < qty, and label clearly.
+      const currentBranchStock = Math.max(
+        0,
+        Number((product.branchStocks?.[params.branchId] ?? 0).toFixed(4))
+      );
+      const deductQty = Number(Math.min(currentBranchStock, qty).toFixed(4));
+      const overrideQty = Number(Math.max(0, qty - deductQty).toFixed(4));
+      const isOverride = overrideQty > 0.0001;
+
+      if (deductQty > 0) {
+        adjustProductStock({
+          product,
+          branchId: params.branchId,
+          delta: -deductQty,
+          type: 'SALE_OUT',
+          reason: isOverride
+            ? `POS Import (${importSource} · ${categoryLabel}): deducted ${deductQty} ${product.unit} + Safe Import Override (${overrideQty} ${product.unit})`
+            : `POS Import (${importSource} · ${categoryLabel})`,
+          reference: invoiceNumber,
+          actorId: params.actorId,
+          actorName: params.actorName,
+        });
+      } else {
+        evaluateProductAlerts(product, params.branchId);
+      }
+
+      if (isOverride) {
+        groupOverrideCount += 1;
+        totalOverrideLines += 1;
+      }
+
+      const recipe = findActiveRecipeForBranch(product.id, params.branchId);
+      let computedUnitCost = 0;
+      if (recipe) {
+        for (const ing of recipe.ingredients) {
+          const ingProd = db.products.find((p) => p.id === ing.ingredientId && !p.deletedAt);
+          if (!ingProd) continue;
+          computedUnitCost += (ing.quantity / recipe.outputYieldQty) * ingProd.costPrice;
+        }
+      }
+      const unitCost =
+        (recipe ? Number(computedUnitCost.toFixed(2)) : 0) || Number(product.costPrice || 0);
+
+      groupSubtotal += lineSubtotalWithAdds;
+      groupDiscount += lineDiscount;
+      groupTax += lineTax;
+      groupGrandTotal += lineGrand;
+      groupCogs += unitCost * qty;
+      totalImportedLines += 1;
+
+      processedItems.push({
+        productId: product.id,
+        quantity: qty,
+        unitPrice: Number(unitPrice.toFixed(2)),
+        unitCost,
+        externalItemName: externalName,
+        importOverride: isOverride,
+        importOverrideQty: overrideQty,
+        recipeUsed: false,
+        recipeDeductions: [],
+      });
+    }
+
+    const baseCustomer =
+      (entries.length === 1 && entries[0].row.customerName) ||
+      params.customerName ||
+      importSource;
+    const customerLabel =
+      groupingMode === 'PER_CATEGORY'
+        ? `${baseCustomer} — ${categoryLabel}`
+        : baseCustomer;
+
+    const sale: Sale = {
+      id: uid('sale'),
+      invoiceNumber,
+      customerName: customerLabel,
+      branchId: params.branchId,
+      paymentMethod: entries[0]?.row.paymentMethod || defaultPayment,
+      items: processedItems,
+      subtotal: Number(groupSubtotal.toFixed(2)),
+      discountType: 'FIXED',
+      discountValue: Number(groupDiscount.toFixed(2)),
+      discountAmount: Number(groupDiscount.toFixed(2)),
+      discount: Number(groupDiscount.toFixed(2)),
+      tax: Number(groupTax.toFixed(2)),
+      totalAmount: Number(groupGrandTotal.toFixed(2)),
+      totalCogs: Number(groupCogs.toFixed(2)),
+      manualOverride: groupOverrideCount > 0,
+      importSource,
+      importCategory: categoryLabel,
+      importReportDate: params.reportDate || undefined,
+      importOverrideCount: groupOverrideCount,
+      importNotes:
+        groupOverrideCount > 0
+          ? `Imported from ${importSource} (${categoryLabel}). Safe POS Import Override applied on ${groupOverrideCount} line(s) with 0/insufficient branch Product stock (Raw Materials untouched).`
+          : `Imported from ${importSource} (${categoryLabel}). All quantities deducted from branch Product stock (Raw Materials untouched).`,
+      salesPersonId: params.actorId,
+      createdBy: params.actorName,
+      createdAt: nowIso,
+      deletedAt: null,
+    };
+
+    db.sales.unshift(sale);
+    createdSales.push(sale);
+  }
+
+  evaluateExpiryAndOverstockAlerts();
+  persist();
+
+  return {
+    importedInvoices: createdSales.length,
+    importedLines: totalImportedLines,
+    skippedCount: skippedRows.length,
+    overrideLinesCount: totalOverrideLines,
+    aliasesAdded,
+    sales: createdSales,
+    skippedRows,
+  };
 }

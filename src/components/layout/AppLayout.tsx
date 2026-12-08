@@ -87,6 +87,7 @@ export const AppLayout: React.FC = () => {
     pendingSyncCount,
     logout,
     refreshData,
+    updateLocalSnapshot,
     syncNow,
     can,
     canSpecial,
@@ -109,6 +110,27 @@ export const AppLayout: React.FC = () => {
   const [profileOpen, setProfileOpen] = useState(false);
   const [guideOpen, setGuideOpen] = useState(false);
 
+  const clearedPanelStorageKey = `guansa_maed_notif_panel_cleared_${user?.id || 'anon'}`;
+  const [clearedPanelAlertIds, setClearedPanelAlertIds] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem(
+        `guansa_maed_notif_panel_cleared_${user?.id || 'anon'}`
+      );
+      return raw ? (JSON.parse(raw) as string[]) : [];
+    } catch {
+      return [];
+    }
+  });
+
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem(clearedPanelStorageKey);
+      setClearedPanelAlertIds(raw ? (JSON.parse(raw) as string[]) : []);
+    } catch {
+      setClearedPanelAlertIds([]);
+    }
+  }, [clearedPanelStorageKey]);
+
   const [searchQuery, setSearchQuery] = useState('');
   const [searchFocused, setSearchFocused] = useState(false);
   const [searchResults, setSearchResults] = useState<SearchResult[]>([]);
@@ -122,6 +144,9 @@ export const AppLayout: React.FC = () => {
   });
   const searchBoxRef = useRef<HTMLDivElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const guideRef = useRef<HTMLDivElement | null>(null);
+  const notifRef = useRef<HTMLDivElement | null>(null);
+  const profileRef = useRef<HTMLDivElement | null>(null);
 
   const [pwModalOpen, setPwModalOpen] = useState(false);
   const [oldPassword, setOldPassword] = useState('');
@@ -147,10 +172,25 @@ export const AppLayout: React.FC = () => {
   }, [location.pathname]);
 
   useEffect(() => {
+    setGuideOpen(false);
+    setNotifOpen(false);
+    setProfileOpen(false);
+    setSearchFocused(false);
+  }, [location.pathname, location.search]);
+
+  useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
+        setGuideOpen(false);
+        setNotifOpen(false);
+        setProfileOpen(false);
         searchInputRef.current?.focus();
+      } else if (e.key === 'Escape') {
+        setGuideOpen(false);
+        setNotifOpen(false);
+        setProfileOpen(false);
+        setSearchFocused(false);
       }
     };
     window.addEventListener('keydown', onKey);
@@ -158,13 +198,28 @@ export const AppLayout: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    const onClick = (e: MouseEvent) => {
-      if (searchBoxRef.current && !searchBoxRef.current.contains(e.target as Node)) {
+    const handleOutsidePointer = (e: MouseEvent | TouchEvent) => {
+      const target = e.target as Node | null;
+      if (!target) return;
+      if (searchBoxRef.current && !searchBoxRef.current.contains(target)) {
         setSearchFocused(false);
       }
+      if (guideRef.current && !guideRef.current.contains(target)) {
+        setGuideOpen(false);
+      }
+      if (notifRef.current && !notifRef.current.contains(target)) {
+        setNotifOpen(false);
+      }
+      if (profileRef.current && !profileRef.current.contains(target)) {
+        setProfileOpen(false);
+      }
     };
-    document.addEventListener('mousedown', onClick);
-    return () => document.removeEventListener('mousedown', onClick);
+    document.addEventListener('mousedown', handleOutsidePointer, true);
+    document.addEventListener('touchstart', handleOutsidePointer, true);
+    return () => {
+      document.removeEventListener('mousedown', handleOutsidePointer, true);
+      document.removeEventListener('touchstart', handleOutsidePointer, true);
+    };
   }, []);
 
   useEffect(() => {
@@ -340,6 +395,16 @@ export const AppLayout: React.FC = () => {
     canSpecial,
   ]);
 
+  const clearedPanelIdSet = useMemo(
+    () => new Set(clearedPanelAlertIds),
+    [clearedPanelAlertIds]
+  );
+
+  const panelAlerts = useMemo(
+    () => visibleAlerts.filter((a) => !clearedPanelIdSet.has(a.id)),
+    [visibleAlerts, clearedPanelIdSet]
+  );
+
   const unreadAlerts = useMemo(
     () => visibleAlerts.filter((a) => !a.isRead),
     [visibleAlerts]
@@ -375,11 +440,32 @@ export const AppLayout: React.FC = () => {
   );
 
   const handleMarkAllRead = async () => {
+    const visibleIds = new Set(visibleAlerts.map((a) => a.id));
+    updateLocalSnapshot((prev) => ({
+      ...prev,
+      alerts: prev.alerts.map((a) =>
+        visibleIds.has(a.id) ? {...a, isRead: true} : a
+      ),
+    }));
     try {
       await api.post('/alerts/read-all');
+      toast('All Alerts Marked Read', 'All visible notifications marked as read.', 'success');
       await refreshData();
+    } catch (err) {
+      await refreshData();
+      toast('Error', getErrorMessage(err), 'error');
+    }
+  };
+
+  const handleClearNotifPanel = () => {
+    const nextIds = Array.from(
+      new Set([...clearedPanelAlertIds, ...visibleAlerts.map((a) => a.id)])
+    ).slice(-500);
+    setClearedPanelAlertIds(nextIds);
+    try {
+      localStorage.setItem(clearedPanelStorageKey, JSON.stringify(nextIds));
     } catch {
-      // ignore
+      // ignore storage quota errors
     }
   };
 
@@ -1052,7 +1138,7 @@ export const AppLayout: React.FC = () => {
       {/* Main Content Shell */}
       <div className="lg:pl-60 flex flex-col min-h-screen">
         {/* Sticky Top Navigation */}
-        <header className="sticky top-0 z-20 h-14 bg-white/95 dark:bg-slate-900/95 backdrop-blur-sm border-b border-slate-200 dark:border-slate-800 px-4 sm:px-5 flex items-center justify-between gap-4 no-print">
+        <header className="sticky top-0 z-30 h-14 bg-white/95 dark:bg-slate-900/95 backdrop-blur-sm border-b border-slate-200 dark:border-slate-800 px-4 sm:px-5 flex items-center justify-between gap-4 no-print">
           <div className="flex items-center gap-2.5 min-w-0">
             <button
               type="button"
@@ -1194,15 +1280,17 @@ export const AppLayout: React.FC = () => {
 
           {/* Right Action Controls */}
           <div className="flex items-center gap-2 shrink-0">
-            <div className="relative">
+            <div ref={guideRef} className="relative">
               <button
                 type="button"
+                aria-expanded={guideOpen}
                 onClick={() => {
                   setGuideOpen((o) => !o);
                   setNotifOpen(false);
                   setProfileOpen(false);
+                  setSearchFocused(false);
                 }}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:border-[var(--brand-primary)] whitespace-nowrap"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:border-[var(--brand-primary)] whitespace-nowrap cursor-pointer"
                 title="Download System User Manual (Word & PDF)"
               >
                 <BookOpen
@@ -1257,7 +1345,12 @@ export const AppLayout: React.FC = () => {
             {(!isOnline || pendingSyncCount > 0) && (
               <button
                 type="button"
-                onClick={() => void syncNow()}
+                onClick={() => {
+                  setGuideOpen(false);
+                  setNotifOpen(false);
+                  setProfileOpen(false);
+                  void syncNow();
+                }}
                 className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800 whitespace-nowrap"
                 title="Offline synchronization queue"
               >
@@ -1273,15 +1366,17 @@ export const AppLayout: React.FC = () => {
             )}
 
             {/* Notification Bell */}
-            <div className="relative">
+            <div ref={notifRef} className="relative">
               <button
                 type="button"
+                aria-expanded={notifOpen}
                 onClick={() => {
                   setNotifOpen((o) => !o);
                   setProfileOpen(false);
                   setGuideOpen(false);
+                  setSearchFocused(false);
                 }}
-                className="relative p-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:border-[var(--brand-primary)]"
+                className="relative p-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:border-[var(--brand-primary)] cursor-pointer"
                 aria-label="Notifications"
               >
                 <Bell className="w-4 h-4" />
@@ -1301,42 +1396,66 @@ export const AppLayout: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => void handleMarkAllRead()}
-                      className="text-xs font-medium hover:underline"
+                      disabled={unreadAlerts.length === 0}
+                      className="text-xs font-medium hover:underline disabled:opacity-45 disabled:no-underline cursor-pointer"
                       style={{color: 'var(--brand-primary)'}}
                     >
                       Mark all read
                     </button>
                   </div>
                   <div className="max-h-72 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
-                    {visibleAlerts.slice(0, 6).map((a) => (
+                    {panelAlerts.slice(0, 6).map((a) => (
                       <div
                         key={a.id}
                         className={`px-4 py-2.5 text-xs ${
-                          a.isRead ? 'opacity-60' : 'bg-white dark:bg-slate-900'
+                          a.isRead
+                            ? 'opacity-65 bg-slate-50/60 dark:bg-slate-900/60'
+                            : 'bg-blue-50/40 dark:bg-blue-950/20'
                         }`}
                       >
-                        <p className="font-semibold text-slate-900 dark:text-white">
-                          {a.title}
-                        </p>
+                        <div className="flex items-start justify-between gap-2">
+                          <p className="font-semibold text-slate-900 dark:text-white">
+                            {a.title}
+                          </p>
+                          {!a.isRead && (
+                            <span
+                              className="w-2 h-2 rounded-full bg-[#2563EB] shrink-0 mt-1"
+                              title="Unread"
+                            />
+                          )}
+                        </div>
                         <p className="text-slate-600 dark:text-slate-300 mt-0.5">
                           {a.message}
                         </p>
                       </div>
                     ))}
-                    {visibleAlerts.length === 0 && (
+                    {panelAlerts.length === 0 && (
                       <div className="p-4 text-center text-xs text-slate-500 dark:text-slate-400">
-                        No alerts at this time.
+                        {visibleAlerts.length > 0
+                          ? 'Notification panel cleared. Click "View all alerts" to view full alert history.'
+                          : 'No alerts at this time.'}
                       </div>
                     )}
                   </div>
-                  <Link
-                    to="/alerts"
-                    onClick={() => setNotifOpen(false)}
-                    className="block text-center py-2.5 text-xs font-medium border-t border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800"
-                    style={{color: 'var(--brand-primary)'}}
-                  >
-                    View all alerts
-                  </Link>
+                  <div className="border-t border-slate-200 dark:border-slate-800 px-3 py-2 flex items-center justify-between gap-2 bg-slate-50/70 dark:bg-slate-800/40">
+                    <Link
+                      to="/alerts"
+                      onClick={() => setNotifOpen(false)}
+                      className="flex-1 text-center py-1.5 px-2.5 text-xs font-semibold rounded-lg hover:bg-white dark:hover:bg-slate-800 transition-colors"
+                      style={{color: 'var(--brand-primary)'}}
+                    >
+                      View all alerts
+                    </Link>
+                    <button
+                      type="button"
+                      onClick={handleClearNotifPanel}
+                      disabled={panelAlerts.length === 0}
+                      className="py-1.5 px-3 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer"
+                      title="Remove notifications from this notification panel only"
+                    >
+                      Clear
+                    </button>
+                  </div>
                 </div>
               )}
             </div>
@@ -1344,8 +1463,13 @@ export const AppLayout: React.FC = () => {
             {/* Theme Toggle */}
             <button
               type="button"
-              onClick={toggleMode}
-              className="p-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:border-[var(--brand-primary)]"
+              onClick={() => {
+                setGuideOpen(false);
+                setNotifOpen(false);
+                setProfileOpen(false);
+                toggleMode();
+              }}
+              className="p-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:border-[var(--brand-primary)] cursor-pointer"
               aria-label="Toggle light or dark mode"
               title={`Switch to ${theme.mode === 'dark' ? 'light' : 'dark'} mode`}
             >
@@ -1357,15 +1481,17 @@ export const AppLayout: React.FC = () => {
             </button>
 
             {/* Profile Dropdown */}
-            <div className="relative">
+            <div ref={profileRef} className="relative">
               <button
                 type="button"
+                aria-expanded={profileOpen}
                 onClick={() => {
                   setProfileOpen((o) => !o);
                   setNotifOpen(false);
                   setGuideOpen(false);
+                  setSearchFocused(false);
                 }}
-                className="flex items-center gap-2 px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:border-[var(--brand-primary)]"
+                className="flex items-center gap-2 px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:border-[var(--brand-primary)] cursor-pointer"
               >
                 <span
                   className="w-6 h-6 rounded-md text-[11px] font-bold text-white flex items-center justify-center"

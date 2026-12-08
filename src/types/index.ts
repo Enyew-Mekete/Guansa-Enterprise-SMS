@@ -140,6 +140,7 @@ export interface Product {
   trackExpiry: boolean;
   isFinishedGood: boolean;
   allowDirectSale?: boolean;
+  externalAliases?: string[];
   status: 'ACTIVE' | 'INACTIVE';
   createdAt: string;
   updatedAt: string;
@@ -380,6 +381,9 @@ export interface SaleItem {
   returnedQty?: number;
   unitPrice: number;
   unitCost: number;
+  externalItemName?: string;
+  importOverride?: boolean;
+  importOverrideQty?: number;
   recipeUsed?: boolean;
   recipeDeductions?: Array<{
     ingredientId: string;
@@ -416,6 +420,11 @@ export interface Sale {
   returnedAmount?: number;
   returns?: SaleReturnRecord[];
   manualOverride: boolean;
+  importSource?: string;
+  importCategory?: string;
+  importReportDate?: string;
+  importOverrideCount?: number;
+  importNotes?: string;
   salesPersonId?: string;
   createdBy: string;
   createdAt: string;

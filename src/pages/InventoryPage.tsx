@@ -98,6 +98,18 @@ type PrDraftLine = {
   estimatedUnitPrice: string;
 };
 
+type StockOutDraftLine = {
+  key: string;
+  productId: string;
+  quantity: string;
+};
+
+type TransferDraftLine = {
+  key: string;
+  productId: string;
+  quantity: string;
+};
+
 type PrReviewItemChoice = {
   id: string;
   materialName: string;
@@ -201,6 +213,8 @@ export const InventoryPage: React.FC = () => {
   const [receiveOpen, setReceiveOpen] = useState(false);
   const [outOpen, setOutOpen] = useState(false);
   const [transferOpen, setTransferOpen] = useState(false);
+  const [outItems, setOutItems] = useState<StockOutDraftLine[]>([]);
+  const [transferItems, setTransferItems] = useState<TransferDraftLine[]>([]);
   const [saving, setSaving] = useState(false);
 
   // Stock Receive Queue & Attachment Viewer Modals
@@ -321,12 +335,20 @@ export const InventoryPage: React.FC = () => {
     const stocked = rawMaterials.filter((p) =>
       defaultBranchId ? (p.branchStocks?.[defaultBranchId] ?? 0) > 0 : p.currentQty > 0
     );
+    const firstId = stocked[0]?.id || rawMaterials[0]?.id || '';
     setProductId(stocked[0]?.id || '');
     setBranchId(defaultBranchId);
     setQuantity('1');
     setOutType('INTERNAL_CONSUMPTION');
     setReference(`OUT-${Date.now().toString().slice(-5)}`);
     setReason('');
+    setOutItems([
+      {
+        key: `out-line-${Date.now()}-0`,
+        productId: stocked[0]?.id || firstId,
+        quantity: '1',
+      },
+    ]);
     setOutOpen(true);
   }, [rawMaterials, defaultBranchId]);
 
@@ -343,8 +365,74 @@ export const InventoryPage: React.FC = () => {
     );
     setQuantity('5');
     setReason('');
+    setTransferItems([
+      {
+        key: `trf-line-${Date.now()}-0`,
+        productId: stocked[0]?.id || '',
+        quantity: '1',
+      },
+    ]);
     setTransferOpen(true);
   }, [rawMaterials, defaultBranchId, allBranches, allowedBranches]);
+
+  const updateOutLine = useCallback(
+    (idx: number, patch: Partial<StockOutDraftLine>) => {
+      setOutItems((prev) =>
+        prev.map((line, i) => (i === idx ? {...line, ...patch} : line))
+      );
+    },
+    []
+  );
+
+  const addOutItem = useCallback(() => {
+    const candidates =
+      outType === 'ADJUSTMENT'
+        ? rawMaterials
+        : rawMaterials.filter((p) =>
+            branchId ? (p.branchStocks?.[branchId] ?? 0) > 0 : p.currentQty > 0
+          );
+    setOutItems((prev) => {
+      const used = new Set(prev.map((l) => l.productId));
+      const nextProd =
+        candidates.find((p) => !used.has(p.id)) || candidates[0];
+      return [
+        {
+          key: `out-line-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          productId: nextProd?.id || '',
+          quantity: '1',
+        },
+        ...prev,
+      ];
+    });
+  }, [outType, rawMaterials, branchId]);
+
+  const updateTransferLine = useCallback(
+    (idx: number, patch: Partial<TransferDraftLine>) => {
+      setTransferItems((prev) =>
+        prev.map((line, i) => (i === idx ? {...line, ...patch} : line))
+      );
+    },
+    []
+  );
+
+  const addTransferItem = useCallback(() => {
+    const candidates = rawMaterials.filter((p) =>
+      fromBranchId ? (p.branchStocks?.[fromBranchId] ?? 0) > 0 : p.currentQty > 0
+    );
+    setTransferItems((prev) => {
+      const used = new Set(prev.map((l) => l.productId));
+      const nextProd =
+        candidates.find((p) => !used.has(p.id)) || candidates[0];
+      return [
+        {
+          key: `trf-line-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          productId: nextProd?.id || '',
+          quantity: '1',
+        },
+        ...prev,
+      ];
+    });
+  }, [rawMaterials, fromBranchId]);
 
   const buildBlankPrLine = useCallback(
     (
@@ -577,34 +665,93 @@ export const InventoryPage: React.FC = () => {
 
   const handleStockOut = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!branchId) {
+      toast('Branch Required', 'Select a branch for stock out / adjustment.', 'warning');
+      return;
+    }
+    if (outItems.length === 0) {
+      toast('Item Required', 'Add at least one raw material line item.', 'warning');
+      return;
+    }
+
+    const cumulative = new Map<string, number>();
+    const parsedItems: Array<{productId: string; quantity: number}> = [];
+    for (let idx = 0; idx < outItems.length; idx += 1) {
+      const line = outItems[idx];
+      const itemLabel = `Item #${outItems.length - idx}`;
+      const qtyVal = Number(line.quantity);
+      if (!line.productId || !Number.isFinite(qtyVal) || qtyVal <= 0) {
+        toast(
+          'Invalid Line Item',
+          `${itemLabel}: Select a raw material and enter a quantity greater than 0.`,
+          'warning'
+        );
+        return;
+      }
+      const prod = rawMaterialById.get(line.productId);
+      const nextSum = Number(((cumulative.get(line.productId) ?? 0) + qtyVal).toFixed(4));
+      const avail = prod?.branchStocks?.[branchId] ?? 0;
+      if (outType !== 'ADJUSTMENT' && nextSum > avail + 0.0001) {
+        toast(
+          'Insufficient Branch Stock',
+          `${itemLabel} (${prod?.name || 'Material'}): Requested total (${nextSum}) exceeds available stock (${avail} ${prod?.unit || ''}).`,
+          'warning'
+        );
+        return;
+      }
+      cumulative.set(line.productId, nextSum);
+      parsedItems.push({
+        productId: line.productId,
+        quantity: Number(qtyVal.toFixed(4)),
+      });
+    }
+
     setSaving(true);
     const payload = {
-      productId,
       branchId,
-      quantity: Number(quantity),
       outType,
       reference,
       reason,
+      items: parsedItems,
     };
     try {
       if (!isOnline) {
+        const deductByProduct = new Map<string, number>();
+        for (const it of parsedItems) {
+          deductByProduct.set(
+            it.productId,
+            Number(((deductByProduct.get(it.productId) ?? 0) + it.quantity).toFixed(4))
+          );
+        }
         queueOfflineAction('STOCK_OUT', {...payload, movementType: outType}, (prev) => ({
           ...prev,
-          products: prev.products.map((p) =>
-            p.id === productId
-              ? {
-                  ...p,
-                  currentQty: Number((p.currentQty - Number(quantity)).toFixed(3)),
-                }
-              : p
-          ),
+          products: prev.products.map((p) => {
+            const sub = deductByProduct.get(p.id);
+            if (!sub) return p;
+            return {
+              ...p,
+              currentQty: Number((p.currentQty - sub).toFixed(4)),
+              branchStocks: {
+                ...p.branchStocks,
+                [branchId]: Number(((p.branchStocks[branchId] ?? 0) - sub).toFixed(4)),
+              },
+            };
+          }),
         }));
-        toast('Queued Offline', 'Stock deduction queued for sync.', 'warning');
+        toast(
+          'Queued Offline',
+          `${parsedItems.length} stock deduction item(s) queued for sync.`,
+          'warning'
+        );
         setOutOpen(false);
         return;
       }
       await api.post('/inventory/out', payload);
-      toast('Stock Issued', `Recorded ${outType} (${reference}).`, 'success');
+      toast(
+        'Stock Issued',
+        `Recorded ${parsedItems.length} raw material item(s) (${outType} · ${reference}).`,
+        'success'
+      );
       setOutOpen(false);
       await refreshData();
     } catch (err) {
@@ -616,16 +763,64 @@ export const InventoryPage: React.FC = () => {
 
   const handleTransfer = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!fromBranchId || !toBranchId) {
+      toast('Branches Required', 'Select both source and destination branches.', 'warning');
+      return;
+    }
+    if (fromBranchId === toBranchId) {
+      toast('Invalid Branch Pair', 'Source and destination branches must be different.', 'warning');
+      return;
+    }
+    if (transferItems.length === 0) {
+      toast('Item Required', 'Add at least one raw material line item to transfer.', 'warning');
+      return;
+    }
+
+    const cumulative = new Map<string, number>();
+    const parsedItems: Array<{productId: string; quantity: number}> = [];
+    for (let idx = 0; idx < transferItems.length; idx += 1) {
+      const line = transferItems[idx];
+      const itemLabel = `Item #${transferItems.length - idx}`;
+      const qtyVal = Number(line.quantity);
+      if (!line.productId || !Number.isFinite(qtyVal) || qtyVal <= 0) {
+        toast(
+          'Invalid Transfer Item',
+          `${itemLabel}: Select a raw material and enter a quantity greater than 0.`,
+          'warning'
+        );
+        return;
+      }
+      const prod = rawMaterialById.get(line.productId);
+      const nextSum = Number(((cumulative.get(line.productId) ?? 0) + qtyVal).toFixed(4));
+      const avail = prod?.branchStocks?.[fromBranchId] ?? 0;
+      if (nextSum > avail + 0.0001) {
+        toast(
+          'Insufficient Source Stock',
+          `${itemLabel} (${prod?.name || 'Material'}): Requested transfer total (${nextSum}) exceeds available source stock (${avail} ${prod?.unit || ''}).`,
+          'warning'
+        );
+        return;
+      }
+      cumulative.set(line.productId, nextSum);
+      parsedItems.push({
+        productId: line.productId,
+        quantity: Number(qtyVal.toFixed(4)),
+      });
+    }
+
     setSaving(true);
     try {
       await api.post('/inventory/transfer', {
         fromBranchId,
         toBranchId,
-        productId,
-        quantity: Number(quantity),
         notes: reason,
+        items: parsedItems,
       });
-      toast('Transfer Completed', 'Stock transferred between branches.', 'success');
+      toast(
+        'Transfer Completed',
+        `Transferred ${parsedItems.length} raw material item(s) between branches.`,
+        'success'
+      );
       setTransferOpen(false);
       await refreshData();
     } catch (err) {
@@ -1076,10 +1271,12 @@ export const InventoryPage: React.FC = () => {
 
   const stockOutProducts = useMemo(
     () =>
-      rawMaterials.filter((p) =>
-        branchId ? (p.branchStocks?.[branchId] ?? 0) > 0 : p.currentQty > 0
-      ),
-    [rawMaterials, branchId]
+      outType === 'ADJUSTMENT'
+        ? rawMaterials
+        : rawMaterials.filter((p) =>
+            branchId ? (p.branchStocks?.[branchId] ?? 0) > 0 : p.currentQty > 0
+          ),
+    [rawMaterials, branchId, outType]
   );
 
   const transferSourceProducts = useMemo(
@@ -3891,23 +4088,69 @@ export const InventoryPage: React.FC = () => {
         </form>
       </Modal>
 
-      {/* Stock Out / Adjustment Modal */}
+      {/* Multi-Item Stock Out / Adjustment Modal */}
       <Modal
         open={outOpen}
         onClose={() => setOutOpen(false)}
         title="Stock Out / Adjustment"
-        subtitle="Record internal consumption, damaged raw materials, expired write-offs, or inventory adjustments."
-        size="md"
+        subtitle="Record internal consumption, damaged raw materials, expired write-offs, or inventory adjustments for one or more items."
+        size="lg"
       >
         <form onSubmit={handleStockOut} className="space-y-4">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+            <div>
+              <label className="block text-xs font-semibold text-black dark:text-white mb-1">
+                Branch
+              </label>
+              <select
+                value={branchId}
+                onChange={(e) => {
+                  const nextBr = e.target.value;
+                  setBranchId(nextBr);
+                  const nextProds =
+                    outType === 'ADJUSTMENT'
+                      ? rawMaterials
+                      : rawMaterials.filter((p) => (p.branchStocks?.[nextBr] ?? 0) > 0);
+                  setOutItems((prev) =>
+                    prev.map((line) =>
+                      nextProds.some((p) => p.id === line.productId)
+                        ? line
+                        : {...line, productId: nextProds[0]?.id || ''}
+                    )
+                  );
+                }}
+                className="w-full px-3 py-2 text-sm rounded-xl border border-[var(--brand-primary)] bg-white dark:bg-slate-800 text-black dark:text-white"
+              >
+                {allowedBranches.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.name}
+                  </option>
+                ))}
+              </select>
+            </div>
             <div>
               <label className="block text-xs font-semibold text-black dark:text-white mb-1">
                 Outflow Reason Type
               </label>
               <select
                 value={outType}
-                onChange={(e) => setOutType(e.target.value)}
+                onChange={(e) => {
+                  const nextType = e.target.value;
+                  setOutType(nextType);
+                  const nextProds =
+                    nextType === 'ADJUSTMENT'
+                      ? rawMaterials
+                      : rawMaterials.filter((p) =>
+                          branchId ? (p.branchStocks?.[branchId] ?? 0) > 0 : p.currentQty > 0
+                        );
+                  setOutItems((prev) =>
+                    prev.map((line) =>
+                      nextProds.some((p) => p.id === line.productId)
+                        ? line
+                        : {...line, productId: nextProds[0]?.id || ''}
+                    )
+                  );
+                }}
                 className="w-full px-3 py-2 text-sm rounded-xl border border-[var(--brand-primary)] bg-white dark:bg-slate-800 text-black dark:text-white"
               >
                 <option value="INTERNAL_CONSUMPTION">Internal Consumption</option>
@@ -3928,70 +4171,121 @@ export const InventoryPage: React.FC = () => {
                 className="w-full px-3 py-2 text-sm font-mono rounded-xl border border-[var(--brand-primary)] bg-white dark:bg-slate-800 text-black dark:text-white"
               />
             </div>
-            <div>
-              <label className="block text-xs font-semibold text-black dark:text-white mb-1">
-                Raw Material
-              </label>
-              <select
-                value={productId}
-                onChange={(e) => setProductId(e.target.value)}
-                className="w-full px-3 py-2 text-sm rounded-xl border border-[var(--brand-primary)] bg-white dark:bg-slate-800 text-black dark:text-white"
+          </div>
+
+          <div className="space-y-2.5">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-semibold text-black dark:text-white">
+                Stock Out Items ({outItems.length})
+              </span>
+              <button
+                type="button"
+                onClick={addOutItem}
+                disabled={stockOutProducts.length === 0}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold border border-[var(--brand-primary)] text-[var(--brand-primary)] hover:bg-[var(--brand-primary-soft)] disabled:opacity-50"
               >
-                {stockOutProducts.length === 0 ? (
-                  <option value="">No raw materials currently available in this branch</option>
-                ) : (
-                  stockOutProducts.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.name} · {getCategoryName(p.categoryId)} (
-                      {p.branchStocks?.[branchId] ?? 0} {p.unit} in branch)
-                    </option>
-                  ))
-                )}
-              </select>
+                <Plus className="w-3.5 h-3.5" />
+                + Add Item
+              </button>
             </div>
-            <div>
-              <label className="block text-xs font-semibold text-black dark:text-white mb-1">
-                Branch
-              </label>
-              <select
-                value={branchId}
-                onChange={(e) => {
-                  const nextBr = e.target.value;
-                  setBranchId(nextBr);
-                  const nextProds = rawMaterials.filter(
-                    (p) => (p.branchStocks?.[nextBr] ?? 0) > 0
-                  );
-                  if (!nextProds.some((p) => p.id === productId)) {
-                    setProductId(nextProds[0]?.id || '');
-                  }
-                }}
-                className="w-full px-3 py-2 text-sm rounded-xl border border-[var(--brand-primary)] bg-white dark:bg-slate-800 text-black dark:text-white"
-              >
-                {allowedBranches.map((b) => (
-                  <option key={b.id} value={b.id}>
-                    {b.name}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div>
-              <label className="block text-xs font-semibold text-black dark:text-white mb-1">
-                Quantity Deducted
-              </label>
-              <input
-                type="number"
-                step="0.01"
-                min="0.01"
-                required
-                value={quantity}
-                onChange={(e) => setQuantity(e.target.value)}
-                className="w-full px-3 py-2 text-sm font-mono rounded-xl border border-[var(--brand-primary)] bg-white dark:bg-slate-800 text-black dark:text-white"
-              />
+
+            <div className="space-y-2.5 max-h-[38vh] overflow-y-auto pr-1">
+              {outItems.map((line, idx) => {
+                const selectedProd = rawMaterialById.get(line.productId);
+                const branchAvail = selectedProd?.branchStocks?.[branchId] ?? 0;
+                const totalRequestedForMat = outItems
+                  .filter((l) => l.productId === line.productId && line.productId)
+                  .reduce((sum, l) => sum + (Number(l.quantity) || 0), 0);
+                const overAvailable =
+                  outType !== 'ADJUSTMENT' &&
+                  Boolean(selectedProd) &&
+                  totalRequestedForMat > branchAvail + 0.0001;
+                return (
+                  <div
+                    key={line.key}
+                    className={`rounded-xl border p-3 space-y-2 ${
+                      overAvailable
+                        ? 'border-red-400 bg-red-50/60 dark:border-red-700 dark:bg-red-950/30'
+                        : 'border-[var(--brand-primary)]/40 bg-slate-50/70 dark:bg-slate-800/40'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-bold font-mono text-[var(--brand-primary)]">
+                        Item #{outItems.length - idx}
+                      </span>
+                      {outItems.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setOutItems((prev) => prev.filter((_, i) => i !== idx))
+                          }
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/40"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          Remove
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
+                      <div className="sm:col-span-8">
+                        <label className="block text-[11px] font-semibold text-black dark:text-white mb-1">
+                          Raw Material *
+                        </label>
+                        <select
+                          required
+                          value={line.productId}
+                          onChange={(e) =>
+                            updateOutLine(idx, {productId: e.target.value})
+                          }
+                          className="w-full px-3 py-2 text-xs sm:text-sm rounded-xl border border-[var(--brand-primary)] bg-white dark:bg-slate-800 text-black dark:text-white"
+                        >
+                          {stockOutProducts.length === 0 ? (
+                            <option value="">
+                              No raw materials currently available in this branch
+                            </option>
+                          ) : (
+                            stockOutProducts.map((p) => (
+                              <option key={p.id} value={p.id}>
+                                {p.name} · {getCategoryName(p.categoryId)} (
+                                {p.branchStocks?.[branchId] ?? 0} {p.unit} in branch)
+                              </option>
+                            ))
+                          )}
+                        </select>
+                      </div>
+                      <div className="sm:col-span-4">
+                        <label className="block text-[11px] font-semibold text-black dark:text-white mb-1">
+                          Quantity Deducted {selectedProd ? `(${selectedProd.unit})` : ''} *
+                        </label>
+                        <input
+                          type="number"
+                          step="0.01"
+                          min="0.01"
+                          required
+                          value={line.quantity}
+                          onChange={(e) =>
+                            updateOutLine(idx, {quantity: e.target.value})
+                          }
+                          className="w-full px-3 py-2 text-xs sm:text-sm font-mono rounded-xl border border-[var(--brand-primary)] bg-white dark:bg-slate-800 text-black dark:text-white"
+                        />
+                      </div>
+                    </div>
+
+                    {overAvailable && (
+                      <p className="text-[11px] font-semibold text-[#EF4444]">
+                        Total requested ({totalRequestedForMat} {selectedProd?.unit}) exceeds available branch stock ({branchAvail} {selectedProd?.unit}).
+                      </p>
+                    )}
+                  </div>
+                );
+              })}
             </div>
           </div>
+
           <div>
             <label className="block text-xs font-semibold text-black dark:text-white mb-1">
-              Explanation / Reason
+              Explanation / Reason *
             </label>
             <input
               type="text"
@@ -4002,33 +4296,51 @@ export const InventoryPage: React.FC = () => {
               className="w-full px-3 py-2 text-sm rounded-xl border border-[var(--brand-primary)] bg-white dark:bg-slate-800 text-black dark:text-white"
             />
           </div>
-          <div className="flex justify-end gap-2 pt-2">
-            <button
-              type="button"
-              onClick={() => setOutOpen(false)}
-              className="px-4 py-2 text-sm rounded-xl border border-[var(--brand-primary)] text-black dark:text-white"
-            >
-              Cancel
-            </button>
-            <button
-              type="submit"
-              disabled={saving || !productId || stockOutProducts.length === 0}
-              style={{backgroundColor: 'var(--brand-btn)'}}
-              className="px-5 py-2 text-sm font-semibold rounded-xl text-white disabled:opacity-50"
-            >
-              {saving ? 'Recording...' : 'Confirm Stock Out'}
-            </button>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
+            <span className="text-xs text-slate-600 dark:text-slate-300 font-medium">
+              {outItems.length} item(s) · Total Qty:{' '}
+              <span className="font-mono font-bold text-slate-900 dark:text-white">
+                {outItems
+                  .reduce((s, it) => s + (Number(it.quantity) || 0), 0)
+                  .toLocaleString(undefined, {maximumFractionDigits: 3})}
+              </span>
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setOutOpen(false)}
+                className="px-4 py-2 text-sm rounded-xl border border-[var(--brand-primary)] text-black dark:text-white"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={
+                  saving ||
+                  outItems.length === 0 ||
+                  stockOutProducts.length === 0 ||
+                  outItems.some((it) => !it.productId || Number(it.quantity) <= 0)
+                }
+                style={{backgroundColor: 'var(--brand-btn)'}}
+                className="px-5 py-2 text-sm font-semibold rounded-xl text-white disabled:opacity-50"
+              >
+                {saving
+                  ? 'Recording...'
+                  : `Confirm Stock Out (${outItems.length})`}
+              </button>
+            </div>
           </div>
         </form>
       </Modal>
 
-      {/* Branch Stock Transfer Modal */}
+      {/* Multi-Item Branch Stock Transfer Modal */}
       <Modal
         open={transferOpen}
         onClose={() => setTransferOpen(false)}
         title="Stock Transfer Between Stores"
-        subtitle="Move currently available raw materials securely between Guansa Ma'ed branches."
-        size="md"
+        subtitle="Move one or more currently available raw materials securely between Guansa Ma'ed branches."
+        size="lg"
       >
         <form onSubmit={handleTransfer} className="space-y-4">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -4044,9 +4356,13 @@ export const InventoryPage: React.FC = () => {
                   const nextProds = rawMaterials.filter(
                     (p) => (p.branchStocks?.[nextFrom] ?? 0) > 0
                   );
-                  if (!nextProds.some((p) => p.id === productId)) {
-                    setProductId(nextProds[0]?.id || '');
-                  }
+                  setTransferItems((prev) =>
+                    prev.map((line) =>
+                      nextProds.some((p) => p.id === line.productId)
+                        ? line
+                        : {...line, productId: nextProds[0]?.id || ''}
+                    )
+                  );
                 }}
                 className="w-full px-3 py-2 text-sm rounded-xl border border-[var(--brand-primary)] bg-white dark:bg-slate-800 text-black dark:text-white"
               >
@@ -4073,42 +4389,116 @@ export const InventoryPage: React.FC = () => {
                 ))}
               </select>
             </div>
-            <div>
-              <label className="block text-xs font-semibold text-black dark:text-white mb-1">
-                Raw Material / Transfer Item
-              </label>
-              <select
-                value={productId}
-                onChange={(e) => setProductId(e.target.value)}
-                className="w-full px-3 py-2 text-sm rounded-xl border border-[var(--brand-primary)] bg-white dark:bg-slate-800 text-black dark:text-white"
+          </div>
+
+          <div className="space-y-2.5">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-semibold text-black dark:text-white">
+                Transfer Items ({transferItems.length})
+              </span>
+              <button
+                type="button"
+                onClick={addTransferItem}
+                disabled={transferSourceProducts.length === 0}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold border border-[var(--brand-primary)] text-[var(--brand-primary)] hover:bg-[var(--brand-primary-soft)] disabled:opacity-50"
               >
-                {transferSourceProducts.length === 0 ? (
-                  <option value="">No raw materials currently available in source branch</option>
-                ) : (
-                  transferSourceProducts.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.name} · {getCategoryName(p.categoryId)} (Avail:{' '}
-                      {p.branchStocks[fromBranchId] ?? 0} {p.unit})
-                    </option>
-                  ))
-                )}
-              </select>
+                <Plus className="w-3.5 h-3.5" />
+                + Add Item
+              </button>
             </div>
-            <div>
-              <label className="block text-xs font-semibold text-black dark:text-white mb-1">
-                Quantity to Transfer
-              </label>
-              <input
-                type="number"
-                step="0.01"
-                min="0.01"
-                required
-                value={quantity}
-                onChange={(e) => setQuantity(e.target.value)}
-                className="w-full px-3 py-2 text-sm font-mono rounded-xl border border-[var(--brand-primary)] bg-white dark:bg-slate-800 text-black dark:text-white"
-              />
+
+            <div className="space-y-2.5 max-h-[38vh] overflow-y-auto pr-1">
+              {transferItems.map((line, idx) => {
+                const selectedProd = rawMaterialById.get(line.productId);
+                const sourceAvail = selectedProd?.branchStocks?.[fromBranchId] ?? 0;
+                const totalRequestedForMat = transferItems
+                  .filter((l) => l.productId === line.productId && line.productId)
+                  .reduce((sum, l) => sum + (Number(l.quantity) || 0), 0);
+                const overAvailable =
+                  Boolean(selectedProd) && totalRequestedForMat > sourceAvail + 0.0001;
+                return (
+                  <div
+                    key={line.key}
+                    className={`rounded-xl border p-3 space-y-2 ${
+                      overAvailable
+                        ? 'border-red-400 bg-red-50/60 dark:border-red-700 dark:bg-red-950/30'
+                        : 'border-[var(--brand-primary)]/40 bg-slate-50/70 dark:bg-slate-800/40'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-bold font-mono text-[var(--brand-primary)]">
+                        Item #{transferItems.length - idx}
+                      </span>
+                      {transferItems.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setTransferItems((prev) => prev.filter((_, i) => i !== idx))
+                          }
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/40"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          Remove
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
+                      <div className="sm:col-span-8">
+                        <label className="block text-[11px] font-semibold text-black dark:text-white mb-1">
+                          Raw Material / Transfer Item *
+                        </label>
+                        <select
+                          required
+                          value={line.productId}
+                          onChange={(e) =>
+                            updateTransferLine(idx, {productId: e.target.value})
+                          }
+                          className="w-full px-3 py-2 text-xs sm:text-sm rounded-xl border border-[var(--brand-primary)] bg-white dark:bg-slate-800 text-black dark:text-white"
+                        >
+                          {transferSourceProducts.length === 0 ? (
+                            <option value="">
+                              No raw materials currently available in source branch
+                            </option>
+                          ) : (
+                            transferSourceProducts.map((p) => (
+                              <option key={p.id} value={p.id}>
+                                {p.name} · {getCategoryName(p.categoryId)} (Avail:{' '}
+                                {p.branchStocks[fromBranchId] ?? 0} {p.unit})
+                              </option>
+                            ))
+                          )}
+                        </select>
+                      </div>
+                      <div className="sm:col-span-4">
+                        <label className="block text-[11px] font-semibold text-black dark:text-white mb-1">
+                          Quantity to Transfer {selectedProd ? `(${selectedProd.unit})` : ''} *
+                        </label>
+                        <input
+                          type="number"
+                          step="0.01"
+                          min="0.01"
+                          required
+                          value={line.quantity}
+                          onChange={(e) =>
+                            updateTransferLine(idx, {quantity: e.target.value})
+                          }
+                          className="w-full px-3 py-2 text-xs sm:text-sm font-mono rounded-xl border border-[var(--brand-primary)] bg-white dark:bg-slate-800 text-black dark:text-white"
+                        />
+                      </div>
+                    </div>
+
+                    {overAvailable && (
+                      <p className="text-[11px] font-semibold text-[#EF4444]">
+                        Total requested ({totalRequestedForMat} {selectedProd?.unit}) exceeds source branch availability ({sourceAvail} {selectedProd?.unit}).
+                      </p>
+                    )}
+                  </div>
+                );
+              })}
             </div>
           </div>
+
           <div>
             <label className="block text-xs font-semibold text-black dark:text-white mb-1">
               Transfer Notes
@@ -4121,22 +4511,40 @@ export const InventoryPage: React.FC = () => {
               className="w-full px-3 py-2 text-sm rounded-xl border border-[var(--brand-primary)] bg-white dark:bg-slate-800 text-black dark:text-white"
             />
           </div>
-          <div className="flex justify-end gap-2 pt-2">
-            <button
-              type="button"
-              onClick={() => setTransferOpen(false)}
-              className="px-4 py-2 text-sm rounded-xl border border-[var(--brand-primary)] text-black dark:text-white"
-            >
-              Cancel
-            </button>
-            <button
-              type="submit"
-              disabled={saving || !productId || transferSourceProducts.length === 0}
-              style={{backgroundColor: 'var(--brand-btn)'}}
-              className="px-5 py-2 text-sm font-semibold rounded-xl text-white disabled:opacity-50"
-            >
-              {saving ? 'Transferring...' : 'Execute Transfer'}
-            </button>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
+            <span className="text-xs text-slate-600 dark:text-slate-300 font-medium">
+              {transferItems.length} item(s) · Total Qty:{' '}
+              <span className="font-mono font-bold text-slate-900 dark:text-white">
+                {transferItems
+                  .reduce((s, it) => s + (Number(it.quantity) || 0), 0)
+                  .toLocaleString(undefined, {maximumFractionDigits: 3})}
+              </span>
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setTransferOpen(false)}
+                className="px-4 py-2 text-sm rounded-xl border border-[var(--brand-primary)] text-black dark:text-white"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={
+                  saving ||
+                  transferItems.length === 0 ||
+                  transferSourceProducts.length === 0 ||
+                  transferItems.some((it) => !it.productId || Number(it.quantity) <= 0)
+                }
+                style={{backgroundColor: 'var(--brand-btn)'}}
+                className="px-5 py-2 text-sm font-semibold rounded-xl text-white disabled:opacity-50"
+              >
+                {saving
+                  ? 'Transferring...'
+                  : `Execute Transfer (${transferItems.length})`}
+              </button>
+            </div>
           </div>
         </form>
       </Modal>

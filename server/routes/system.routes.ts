@@ -426,19 +426,30 @@ systemRouter.post('/sync', requireAuth, (req: AuthedRequest, res) => {
           if (!hasBranchAccess(req, targetBranch)) {
             throw new Error('Branch access denied for queued stock adjustment');
           }
-          const prod = db.products.find((x) => x.id === p.productId && !x.deletedAt);
-          if (prod) {
-            adjustProductStock({
-              product: prod,
-              branchId: targetBranch,
-              delta: m.type === 'STOCK_RECEIVE' ? Math.abs(Number(p.quantity)) : -Math.abs(Number(p.quantity)),
-              type: p.movementType || (m.type === 'STOCK_RECEIVE' ? 'GRN_RECEIVE' : 'ADJUSTMENT'),
-              reason: p.reason || 'Offline synchronized stock update',
-              reference: p.reference || `SYNC-${m.id}`,
-              batchNumber: p.batchNumber,
-              actorId: actor.id,
-              actorName: `${actor.fullName} (Offline Sync)`,
-            });
+          const syncLines =
+            Array.isArray(p.items) && p.items.length > 0
+              ? p.items
+              : [{productId: p.productId, quantity: p.quantity}];
+          for (const line of syncLines) {
+            const prod = db.products.find((x) => x.id === line.productId && !x.deletedAt);
+            if (prod) {
+              adjustProductStock({
+                product: prod,
+                branchId: targetBranch,
+                delta:
+                  m.type === 'STOCK_RECEIVE'
+                    ? Math.abs(Number(line.quantity))
+                    : -Math.abs(Number(line.quantity)),
+                type:
+                  p.movementType ||
+                  (m.type === 'STOCK_RECEIVE' ? 'GRN_RECEIVE' : 'ADJUSTMENT'),
+                reason: p.reason || 'Offline synchronized stock update',
+                reference: p.reference || `SYNC-${m.id}`,
+                batchNumber: p.batchNumber,
+                actorId: actor.id,
+                actorName: `${actor.fullName} (Offline Sync)`,
+              });
+            }
           }
           break;
         }

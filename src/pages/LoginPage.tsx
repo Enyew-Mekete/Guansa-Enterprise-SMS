@@ -176,7 +176,7 @@ export const LoginPage: React.FC = () => {
             />
             <div>
               <h1 className="text-xl font-bold tracking-tight">{companyName}</h1>
-              <p className="text-xs text-white/90 mt-0.5">Enterprise Stock Management System</p>
+              <p className="text-xs text-white/90 mt-0.5">{tagline}</p>
             </div>
           </div>
         </div>
@@ -205,7 +205,7 @@ export const LoginPage: React.FC = () => {
                       required
                       value={identifier}
                       onChange={(e) => setIdentifier(e.target.value)}
-                      placeholder="Username or Email"
+                      placeholder="username or email@guansamaed.et"
                       className="w-full pl-9 pr-3 py-2.5 text-sm rounded-[10px] border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800/80 text-slate-900 dark:text-white focus:outline-none focus:border-[var(--brand-primary)] focus:ring-2 focus:ring-[var(--brand-primary)]/20"
                     />
                   </div>

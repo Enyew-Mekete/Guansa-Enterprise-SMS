@@ -479,6 +479,15 @@ export const POSTGRES_TABLES_DDL = `
   ALTER TABLE gm_system_config ADD COLUMN IF NOT EXISTS sales JSONB NULL;
   ALTER TABLE gm_system_config ADD COLUMN IF NOT EXISTS purchases JSONB NULL;
   ALTER TABLE gm_system_config ADD COLUMN IF NOT EXISTS recipes JSONB NULL;
+  ALTER TABLE gm_products ADD COLUMN IF NOT EXISTS external_aliases JSONB NOT NULL DEFAULT '[]'::jsonb;
+  ALTER TABLE gm_sales ADD COLUMN IF NOT EXISTS import_source TEXT NULL;
+  ALTER TABLE gm_sales ADD COLUMN IF NOT EXISTS import_category TEXT NULL;
+  ALTER TABLE gm_sales ADD COLUMN IF NOT EXISTS import_report_date TEXT NULL;
+  ALTER TABLE gm_sales ADD COLUMN IF NOT EXISTS import_override_count INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE gm_sales ADD COLUMN IF NOT EXISTS import_notes TEXT NULL;
+  ALTER TABLE gm_sale_items ADD COLUMN IF NOT EXISTS external_item_name TEXT NULL;
+  ALTER TABLE gm_sale_items ADD COLUMN IF NOT EXISTS import_override BOOLEAN NOT NULL DEFAULT FALSE;
+  ALTER TABLE gm_sale_items ADD COLUMN IF NOT EXISTS import_override_qty NUMERIC(14, 4) NOT NULL DEFAULT 0;
   CREATE INDEX IF NOT EXISTS idx_gm_purchases_status ON gm_purchases (status);
   CREATE INDEX IF NOT EXISTS idx_gm_purchase_requests_status ON gm_purchase_requests (status);
   CREATE INDEX IF NOT EXISTS idx_gm_recipe_productions_created_at ON gm_recipe_productions (created_at DESC);

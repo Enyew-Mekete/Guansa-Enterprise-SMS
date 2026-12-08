@@ -42,7 +42,8 @@ import {
 } from '../components/ui/TablePagination.tsx';
 
 export const AlertsPage: React.FC = () => {
-  const {data, can, canSpecial, allowedBranches, user, refreshData} = useAuth();
+  const {data, can, canSpecial, allowedBranches, user, refreshData, updateLocalSnapshot} =
+    useAuth();
   const {toast} = useToast();
   const navigate = useNavigate();
   const {
@@ -151,20 +152,32 @@ export const AlertsPage: React.FC = () => {
   const pagination = useTablePagination(sortedItems);
 
   const markRead = async (id: string) => {
+    updateLocalSnapshot((prev) => ({
+      ...prev,
+      alerts: prev.alerts.map((a) => (a.id === id ? {...a, isRead: true} : a)),
+    }));
     try {
       await api.patch(`/alerts/${id}/read`);
       await refreshData();
     } catch {
-      // ignore
+      await refreshData();
     }
   };
 
   const markAllRead = async () => {
+    const visibleIds = new Set(scopedAlerts.map((a) => a.id));
+    updateLocalSnapshot((prev) => ({
+      ...prev,
+      alerts: prev.alerts.map((a) =>
+        visibleIds.has(a.id) ? {...a, isRead: true} : a
+      ),
+    }));
     try {
       await api.post('/alerts/read-all');
-      toast('All Alerts Marked Read', 'Alert inbox cleared.', 'success');
+      toast('All Alerts Marked Read', 'All notifications marked as read.', 'success');
       await refreshData();
     } catch (err) {
+      await refreshData();
       toast('Error', getErrorMessage(err), 'error');
     }
   };

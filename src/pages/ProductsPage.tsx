@@ -89,6 +89,7 @@ export const ProductsPage: React.FC = () => {
   const [isFinishedGood, setIsFinishedGood] = useState(true);
   const [allowDirectSale, setAllowDirectSale] = useState(true);
   const [status, setStatus] = useState<'ACTIVE' | 'INACTIVE'>('ACTIVE');
+  const [externalAliasesText, setExternalAliasesText] = useState('');
 
   const products = data?.products || [];
   const categories = data?.categories || [];
@@ -241,7 +242,8 @@ export const ProductsPage: React.FC = () => {
         p.name.toLowerCase().includes(q) ||
         p.sku.toLowerCase().includes(q) ||
         p.barcode.toLowerCase().includes(q) ||
-        p.variant.toLowerCase().includes(q)
+        p.variant.toLowerCase().includes(q) ||
+        Boolean(p.externalAliases?.some((a) => a.toLowerCase().includes(q)))
       );
     });
   }, [
@@ -316,6 +318,7 @@ export const ProductsPage: React.FC = () => {
     setIsFinishedGood(true);
     setAllowDirectSale(true);
     setStatus('ACTIVE');
+    setExternalAliasesText('');
     setModalOpen(true);
 
     if (isOnline) {
@@ -355,6 +358,7 @@ export const ProductsPage: React.FC = () => {
     setIsFinishedGood(p.isFinishedGood);
     setAllowDirectSale(Boolean(p.allowDirectSale));
     setStatus(p.status);
+    setExternalAliasesText((p.externalAliases || []).join(', '));
     setModalOpen(true);
   };
 
@@ -417,6 +421,10 @@ export const ProductsPage: React.FC = () => {
       trackExpiry,
       isFinishedGood,
       allowDirectSale,
+      externalAliases: externalAliasesText
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean),
       status,
     };
 
@@ -864,6 +872,11 @@ export const ProductsPage: React.FC = () => {
                         <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
                           {p.variant || 'Standard'} · {p.unit} ·{' '}
                           {p.allowDirectSale ? 'Direct POS' : p.isFinishedGood ? 'Recipe Menu' : 'Raw'}
+                          {p.externalAliases && p.externalAliases.length > 0
+                            ? ` · POS: ${p.externalAliases.slice(0, 2).join(', ')}${
+                                p.externalAliases.length > 2 ? ` +${p.externalAliases.length - 2}` : ''
+                              }`
+                            : ''}
                         </p>
                       </div>
                     </div>
@@ -1263,6 +1276,19 @@ export const ProductsPage: React.FC = () => {
               />
               Finished / Menu Item (Recipe Eligible)
             </label>
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+              POS Import Aliases (Comma-separated, auto-synced from PEDSPOS / POS Imports)
+            </label>
+            <input
+              type="text"
+              value={externalAliasesText}
+              onChange={(e) => setExternalAliasesText(e.target.value)}
+              placeholder="e.g. QUANTA FRFIR, BEYAYNETU, Coffee"
+              className="w-full px-3 py-2 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
+            />
           </div>
 
           <div>

@@ -21,7 +21,7 @@ import {
 import {useAuth} from '../context/AuthContext.tsx';
 import {useToast} from '../context/ToastContext.tsx';
 import {api, getErrorMessage} from '../lib/api.ts';
-import {parseExcelOrCsvFile, triggerPrint} from '../lib/exportUtils.ts';
+import {triggerPrint} from '../lib/exportUtils.ts';
 import type {DiscountType, Sale, SaleReturnRecord} from '../types/index.ts';
 import {
   BranchFilterSelect,
@@ -41,6 +41,7 @@ import {
   TablePaginationBar,
   useTablePagination,
 } from '../components/ui/TablePagination.tsx';
+import {PosImportModal} from '../components/sales/PosImportModal.tsx';
 import {SalesAnalyticsSection} from '../components/sales/SalesAnalyticsSection.tsx';
 
 type DateRangeMode = 'all' | 'daily' | 'weekly' | 'monthly' | 'custom';
@@ -85,7 +86,6 @@ export const SalesPage: React.FC = () => {
   const [returnReason, setReturnReason] = useState('');
   const [printingSale, setPrintingSale] = useState<Sale | null>(null);
   const [importOpen, setImportOpen] = useState(false);
-  const [importRows, setImportRows] = useState<Array<Record<string, unknown>>>([]);
   const [saving, setSaving] = useState(false);
 
   // Sale Form
@@ -658,38 +658,17 @@ export const SalesPage: React.FC = () => {
     }
   };
 
-  const handleImportSales = async () => {
-    if (importRows.length === 0) return;
-    setSaving(true);
-    const defaultBr =
-      (branchFilter !== 'ALL' ? branchFilter : '') ||
-      allowedBranches.find((b) => b.id === user?.branchId)?.id ||
-      allowedBranches[0]?.id ||
-      user?.branchId;
-    try {
-      const res = await api.post<{imported: number}>('/sales/import', {
-        rows: importRows,
-        branchId: defaultBr,
-      });
-      toast('POS Import Complete', `Imported ${res.data.imported} sales records.`, 'success');
-      setImportOpen(false);
-      setImportRows([]);
-      await refreshData();
-    } catch (err) {
-      toast('Import Failed', getErrorMessage(err), 'error');
-    } finally {
-      setSaving(false);
-    }
-  };
-
   const getSaleSoldDisplay = (s: Sale) => {
     const categoryNames: string[] = [];
     const productNames: string[] = [];
+    if (s.importCategory) {
+      categoryNames.push(s.importCategory);
+    }
     for (const item of s.items) {
       const prod = products.find((x) => x.id === item.productId);
       const catName = prod ? getCategoryName(prod.categoryId) : 'Uncategorized';
-      if (!categoryNames.includes(catName)) categoryNames.push(catName);
-      productNames.push(`${item.quantity}x ${prod?.name || item.productId}`);
+      if (!s.importCategory && !categoryNames.includes(catName)) categoryNames.push(catName);
+      productNames.push(`${item.quantity}x ${prod?.name || item.externalItemName || item.productId}`);
     }
     return {
       categorySummary: categoryNames.join(', ') || '—',
@@ -1049,9 +1028,16 @@ export const SalesPage: React.FC = () => {
               return (
                 <tr key={s.id}>
                   <td className="font-mono text-xs font-semibold text-slate-900 dark:text-white whitespace-nowrap">
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
                       <span>{s.invoiceNumber}</span>
                       {hasRecipe && <ErpStatusBadge label="Recipe" tone="success" />}
+                      {s.importSource && <ErpStatusBadge label="POS Import" tone="primary" />}
+                      {(s.importOverrideCount || 0) > 0 && (
+                        <ErpStatusBadge
+                          label={`Override (${s.importOverrideCount})`}
+                          tone="warning"
+                        />
+                      )}
                     </div>
                     {(s.returnedAmount || 0) > 0 && (
                       <div className="text-[11px] font-sans font-semibold text-[#F59E0B] mt-0.5">
@@ -1576,6 +1562,25 @@ export const SalesPage: React.FC = () => {
                 </div>
               </div>
 
+              {viewingSale.importSource && (
+                <div className="rounded-xl border border-blue-200 dark:border-blue-800 bg-blue-50/60 dark:bg-blue-950/30 p-2.5 text-xs text-slate-800 dark:text-slate-100 space-y-0.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2 font-semibold">
+                    <span>
+                      Imported from {viewingSale.importSource}
+                      {viewingSale.importCategory ? ` · Category: ${viewingSale.importCategory}` : ''}
+                    </span>
+                    {viewingSale.importReportDate && (
+                      <span className="font-mono text-[11px] opacity-80">
+                        Period: {viewingSale.importReportDate}
+                      </span>
+                    )}
+                  </div>
+                  {viewingSale.importNotes && (
+                    <p className="text-[11px] opacity-85">{viewingSale.importNotes}</p>
+                  )}
+                </div>
+              )}
+
               <div className="border border-[var(--brand-primary)] rounded-xl overflow-hidden">
                 <table className="w-full text-xs">
                   <thead className="border-b border-[var(--brand-primary)]/30 bg-white dark:bg-slate-900 text-black dark:text-white">
@@ -1593,7 +1598,20 @@ export const SalesPage: React.FC = () => {
                       return (
                         <tr key={i}>
                           <td className="py-2 px-3">
-                            <div className="font-medium">{p?.name || item.productId}</div>
+                            <div className="font-medium">{p?.name || item.externalItemName || item.productId}</div>
+                            {item.externalItemName &&
+                              p &&
+                              item.externalItemName.trim().toLowerCase() !== p.name.trim().toLowerCase() && (
+                                <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                                  POS Item: {item.externalItemName}
+                                </div>
+                              )}
+                            {item.importOverride && (
+                              <div className="text-[11px] font-semibold text-amber-600 dark:text-amber-400 font-mono">
+                                POS Import Override ({item.importOverrideQty ?? item.quantity}{' '}
+                                {p?.unit || 'unit'} sold with 0 branch stock)
+                              </div>
+                            )}
                             {item.recipeDeductions?.map((d, j) => (
                               <div key={j} className="text-[11px] text-emerald-600 dark:text-emerald-400 font-mono">
                                 Used: {d.deductedQty} {d.unit} {d.ingredientName}
@@ -1753,7 +1771,14 @@ export const SalesPage: React.FC = () => {
                   return (
                     <tr key={idx} className="border-b border-slate-200">
                       <td className="py-2 px-3">
-                        <div className="font-semibold">{p?.name || item.productId}</div>
+                        <div className="font-semibold">
+                          {p?.name || item.externalItemName || item.productId}
+                        </div>
+                        {item.importOverride && (
+                          <div className="text-[10px] font-mono">
+                            [POS Import Override: {item.importOverrideQty ?? item.quantity} {p?.unit || 'unit'}]
+                          </div>
+                        )}
                         {item.recipeDeductions?.map((d, j) => (
                           <div key={j} className="text-[10px] font-mono">
                             Used: {d.deductedQty} {d.unit} {d.ingredientName}
@@ -1804,49 +1829,23 @@ export const SalesPage: React.FC = () => {
           document.body
         )}
 
-      {/* POS Excel Import Modal */}
-      <Modal
+      {/* Multi-Format POS Import Review & Sync Modal */}
+      <PosImportModal
         open={importOpen}
         onClose={() => setImportOpen(false)}
-        title="Import POS Sales via Excel / CSV"
-        subtitle="Upload an .xlsx or .csv export with columns: sku (or productName), quantity, unitPrice, customerName, paymentMethod."
-        size="md"
-      >
-        <div className="space-y-4">
-          <input
-            type="file"
-            accept=".xlsx,.xls,.csv"
-            onChange={async (e) => {
-              const file = e.target.files?.[0];
-              if (file) setImportRows(await parseExcelOrCsvFile(file));
-            }}
-            className="block w-full text-xs text-black dark:text-white file:mr-3 file:py-2 file:px-4 file:rounded-xl file:border file:border-[var(--brand-primary)] file:text-xs file:font-semibold file:bg-white dark:file:bg-slate-800 file:text-black dark:file:text-white"
-          />
-          {importRows.length > 0 && (
-            <p className="text-xs text-black dark:text-white">
-              Parsed <strong>{importRows.length}</strong> sales rows ready to import.
-            </p>
-          )}
-          <div className="flex justify-end gap-2">
-            <button
-              type="button"
-              onClick={() => setImportOpen(false)}
-              className="px-4 py-2 text-sm rounded-xl border border-[var(--brand-primary)] text-black dark:text-white"
-            >
-              Cancel
-            </button>
-            <button
-              type="button"
-              disabled={importRows.length === 0 || saving}
-              onClick={handleImportSales}
-              style={{backgroundColor: 'var(--brand-btn)'}}
-              className="px-4 py-2 text-sm font-semibold rounded-xl text-white disabled:opacity-50"
-            >
-              {saving ? 'Importing...' : `Import ${importRows.length} Rows`}
-            </button>
-          </div>
-        </div>
-      </Modal>
+        defaultBranchId={
+          (branchFilter !== 'ALL' ? branchFilter : '') ||
+          allowedBranches.find((b) => b.id === user?.branchId)?.id ||
+          allowedBranches[0]?.id ||
+          user?.branchId ||
+          ''
+        }
+        allowedBranches={allowedBranches}
+        products={products}
+        categories={categories}
+        currency={currency}
+        onImported={refreshData}
+      />
 
       {/* Sale Return Modal (Bar / Non-Recipe Products Only) */}
       <Modal
